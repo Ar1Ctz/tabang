@@ -3,15 +3,10 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../theme.dart';
 import 'common.dart';
-import 'photo.dart';
+import 'directory_card.dart';
 
-/// One blood-request card, shared by the community map's Requests list and any
-/// other board that lists requests.
-///
-/// It mirrors [DonorListCard]: a photo, the blood-type chip, the name and a
-/// status pill on the first line, the hospital and the key facts beneath, then
-/// the caller's actions. The community map used to draw a bare text card next
-/// to the rich donor cards, so the two lists looked like different products.
+/// Map summaries show identity, place and priority. Staff queues can opt in
+/// to the product, facility and schedule without duplicating the layout.
 class RequestListCard extends StatelessWidget {
   const RequestListCard({
     super.key,
@@ -21,6 +16,9 @@ class RequestListCard extends StatelessWidget {
     this.onTap,
     this.onTapHint,
     this.highlighted = false,
+    this.showFacts = false,
+    this.trailing,
+    this.showPatientName = false,
   });
 
   final BloodRequest request;
@@ -30,6 +28,8 @@ class RequestListCard extends StatelessWidget {
   final AppUser? requester;
 
   /// Trailing action buttons, supplied by the surface that shows the card.
+  /// Laid out in an inline [Wrap] for compact text actions, matching
+  /// [DonorListCard].
   final List<Widget> actions;
 
   final VoidCallback? onTap;
@@ -39,149 +39,142 @@ class RequestListCard extends StatelessWidget {
 
   /// Outlines the card as the transient jump target after an "Open in
   /// Requests" hand-off.
-  final bool highlighted;
+  final bool highlighted, showFacts;
+  final Widget? trailing;
+
+  /// Staff surfaces lead with the patient's recorded name and keep the
+  /// tokenized reference as the extra look-up line. Community boards leave
+  /// this false so the public card only ever shows the token.
+  final bool showPatientName;
+
+  /// Short product name for the subtitle so it fits beside the blood-type
+  /// chip and status pills on a narrow map panel.
+  static String _componentName(BloodComponent component) => switch (component) {
+    BloodComponent.wholeBlood => 'Whole blood',
+    BloodComponent.packedRbc => 'Packed RBC',
+    BloodComponent.platelets => 'Platelets',
+    BloodComponent.plasma => 'Plasma',
+  };
 
   @override
   Widget build(BuildContext context) {
     final units =
         '${request.unitsNeeded} unit${request.unitsNeeded == 1 ? '' : 's'}';
-    final card = SurfaceCard(
-      padding: const EdgeInsets.all(TabangSpace.lg),
-      onTap: onTap,
-      highlighted: highlighted,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: SizedBox(
-                  width: 42,
-                  height: 42,
-                  child: TabangPhoto(
-                    requester?.photoAsset,
-                    semanticLabel:
-                        '${request.patientAlias} request illustration',
-                    creditLabel: request.patientAlias,
-                    fallbackIcon: Icons.person_outline,
-                    fallbackIconSize: 20,
-                  ),
-                ),
-              ),
-              const SizedBox(width: TabangSpace.sm),
-              BloodTypeChip(request.bloodType, size: 30),
-              const SizedBox(width: TabangSpace.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      request.patientAlias,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: context.textColor,
-                      ),
-                    ),
-                    Text(
-                      '${request.component.label} · $units',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: context.textMuted),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: TabangSpace.sm),
-              // Status and urgency sit together at the top right, where they
-              // read as the card's headline state instead of being buried in
-              // the facts row. The width cap keeps a long lifecycle label
-              // ("Awaiting verification") from squeezing out the patient name.
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 132),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    StatusPill(
-                      request.status.label,
-                      tone: toneForRequest(request.status),
-                      dense: true,
-                    ),
-                    const SizedBox(height: 4),
-                    StatusPill(
-                      request.urgency.label,
-                      tone: toneForUrgency(request.urgency),
-                      dense: true,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: TabangSpace.sm),
-          Row(
-            children: [
-              Icon(
-                Icons.local_hospital_outlined,
-                size: 14,
-                color: context.textMuted,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  request.hospital,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, color: context.textMuted),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: TabangSpace.md,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _fact(context, Icons.place_outlined, request.barangay),
-              if (request.scheduledFor != null)
-                _fact(
-                  context,
-                  Icons.event_outlined,
-                  formatDateTime(request.scheduledFor!),
-                ),
-            ],
-          ),
-          if (actions.isNotEmpty) ...[
-            const SizedBox(height: TabangSpace.sm),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: actions,
-            ),
-          ],
-        ],
+    final named = showPatientName && request.hasPatientName;
+    final title = showPatientName
+        ? request.staffPatientLabel
+        : request.patientAlias;
+    final reference = named ? '${request.patientAlias} · ' : '';
+    return DirectoryCard(
+      title: title,
+      subtitle: showFacts
+          ? '$reference${_componentName(request.component)} · $units'
+          : '$reference${request.barangay}',
+      photoAsset: requester?.photoAsset,
+      credit: request.patientAlias,
+      bloodType: request.bloodType,
+      status: StatusPill(
+        request.urgency.label,
+        tone: toneForUrgency(request.urgency),
+        dense: true,
+        compact: true,
       ),
+      secondary: StatusPill(
+        request.status.label,
+        tone: toneForRequest(request.status),
+        dense: true,
+        compact: true,
+      ),
+      highlighted: highlighted,
+      onTap: onTap,
+      onTapHint: onTapHint,
+      actions: actions,
+      trailing: trailing,
+      facts: !showFacts
+          ? null
+          : Wrap(
+              spacing: TabangSpace.md,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _fact(context, Icons.local_hospital_outlined, request.hospital),
+                _fact(context, Icons.place_outlined, request.barangay),
+                if (request.scheduledFor != null)
+                  _fact(
+                    context,
+                    Icons.event_outlined,
+                    formatDateTime(request.scheduledFor!),
+                  ),
+              ],
+            ),
     );
-
-    final hint = onTapHint;
-    if (hint == null || onTap == null) return card;
-    return Tooltip(message: hint, child: card);
   }
 
   Widget _fact(BuildContext context, IconData icon, String text) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 13, color: context.textMuted),
+        Icon(icon, size: 15, color: context.textMuted),
         const SizedBox(width: 4),
-        Text(text, style: TextStyle(fontSize: 11.5, color: context.textMuted)),
+        // The fact sits in a Wrap: Flexible lets a long place or date wrap
+        // inside the card instead of pushing the row past its edge.
+        Flexible(
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 13.5, color: context.textMuted),
+          ),
+        ),
       ],
     );
   }
+}
+
+/// Staff map and request queue use the same permission-gated action pair.
+List<Widget> requestReviewActions(
+  BuildContext context,
+  BloodRequest request, {
+  required bool canAct,
+  required VoidCallback onReject,
+  required VoidCallback onVerify,
+  required VoidCallback onFulfil,
+}) {
+  if (!canAct || !request.canBeRejected) return const [];
+  return [
+    TextButton(
+      onPressed: onReject,
+      style: TextButton.styleFrom(
+        foregroundColor: context.isDark
+            ? TabangColors.dangerOnDark
+            : TabangColors.danger,
+        minimumSize: const Size(0, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: const Text('Reject', maxLines: 1),
+    ),
+    if (request.isAwaitingReview || request.canBeFulfilled)
+      FilledButton(
+        onPressed: request.isAwaitingReview ? onVerify : onFulfil,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            request.isAwaitingReview ? 'Verify' : 'Mark fulfilled',
+            maxLines: 1,
+            softWrap: false,
+          ),
+        ),
+      )
+    else
+      const StatusPill(
+        'Awaiting donor',
+        tone: Tone.warning,
+        dense: true,
+        compact: true,
+      ),
+  ];
 }

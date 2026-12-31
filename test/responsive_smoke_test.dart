@@ -1,9 +1,13 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabang/core/models.dart';
 import 'package:tabang/core/repository.dart';
 import 'package:tabang/screens/admin/admin_overview.dart';
 import 'package:tabang/screens/admin/admin_shell.dart';
+import 'package:tabang/screens/admin/chat_moderation_page.dart';
+import 'package:tabang/screens/admin/donor_register_page.dart';
 import 'package:tabang/screens/admin/inventory_management.dart';
 import 'package:tabang/screens/auth/login_screen.dart';
 import 'package:tabang/screens/auth/register_screen.dart';
@@ -13,6 +17,7 @@ import 'package:tabang/screens/donor/donor_shell.dart';
 import 'package:tabang/screens/donor/find_donor_page.dart';
 import 'package:tabang/screens/shared/settings_page.dart';
 import 'package:tabang/theme.dart';
+import 'package:tabang/widgets/common.dart';
 
 /// Narrow-screen smoke tests for the three densest surfaces.
 ///
@@ -36,6 +41,36 @@ void main() {
       theme: TabangTheme.light,
       home: Scaffold(body: child),
     );
+  }
+
+  /// Shells introduce themselves on first open: the welcome guide appears
+  /// first, then a pointing tip bubble for the landing tab. Tests that drive
+  /// the shell itself skip every tip at the welcome guide so the bubble never
+  /// sits over the page they are about to inspect.
+  Future<void> dismissTours(WidgetTester tester) async {
+    for (var i = 0; i < 6; i++) {
+      final start = find.text('Start exploring');
+      if (start.evaluate().isNotEmpty) {
+        final skip = find.byKey(const ValueKey('welcomeSkipTips'));
+        if (skip.evaluate().isNotEmpty) {
+          await tester.ensureVisible(skip.last);
+          await tester.pumpAndSettle();
+          await tester.tap(skip.last);
+        } else {
+          await tester.tap(start.last);
+        }
+        await tester.pumpAndSettle();
+        continue;
+      }
+      final gotIt = find.byKey(const ValueKey('tabTipGotIt'));
+      if (gotIt.evaluate().isNotEmpty) {
+        await tester.tap(gotIt.last);
+        await tester.pumpAndSettle();
+        continue;
+      }
+      break;
+    }
+    await tester.pumpAndSettle();
   }
 
   testWidgets('login form scrolls on a phone without a stray scrollbar', (
@@ -74,16 +109,33 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text('DEMO ACCOUNTS'), findsOneWidget);
+    expect(find.text('Demo Accounts'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('juan.delacruz@tabang.app'));
+    for (final role in [
+      'Community',
+      'Recipient',
+      'Donor',
+      'Inactive donor',
+      'Staff',
+      'Admin',
+    ]) {
+      expect(find.text(role), findsOneWidget);
+    }
+    await tester.ensureVisible(find.text('Donor'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('juan.delacruz@tabang.app'));
+    await tester.tap(find.text('Donor'));
     await tester.pumpAndSettle();
-    // Tapping the demo row fills the email field (the row label stays put, so
-    // the text itself now appears twice).
-    final email = tester.widget<EditableText>(find.byType(EditableText).first);
-    expect(email.controller.text, 'juan.delacruz@tabang.app');
+    // Choosing a demo role only fills the form; the user still presses
+    // Sign in, so the normal credential check runs.
+    expect(repo.currentUser, isNull);
+    expect(find.text('juan.delacruz@tabang.app'), findsOneWidget);
+
+    final signIn = find.widgetWithText(ElevatedButton, 'Sign in');
+    await tester.ensureVisible(signIn);
+    await tester.pumpAndSettle();
+    await tester.tap(signIn);
+    await tester.pumpAndSettle();
+    expect(repo.currentUser?.role, UserRole.donor);
   });
 
   testWidgets('registration asks for the name parts on a phone', (
@@ -238,6 +290,22 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Awaiting verification'), findsWidgets);
+    // Status pills must show their whole word: the card row once gave the
+    // pill half the remaining width, which turned this label into
+    // "Awaiting verifica…" on a phone.
+    final awaitingPill = find
+        .widgetWithText(StatusPill, 'Awaiting verification')
+        .first;
+    final awaitingText = find.descendant(
+      of: awaitingPill,
+      matching: find.byType(RichText),
+    );
+    expect(
+      tester
+          .renderObject<RenderParagraph>(awaitingText.first)
+          .didExceedMaxLines,
+      isFalse,
+    );
     // Every request now carries documents and a booked slot, so the queue is
     // longer and the first pending row can sit below the fold. Scroll the row
     // itself into view and tap the card (its InkWell), not the label.
@@ -312,6 +380,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
     // Pinned by default at desktop width; unpin to reach the icon-only rail.
     await tester.tap(find.byTooltip('Unpin sidebar'));
@@ -328,17 +397,18 @@ void main() {
     expect(itemRect.width, lessThan(80));
     expect(tester.takeException(), isNull);
 
-    // Collapsing the rail used to remove the only pin control with it, so an
-    // unpinned rail could never be pinned open again. The compact pin stays
-    // reachable under the logo.
-    expect(find.byTooltip('Pin sidebar'), findsOneWidget);
-    await tester.tap(find.byTooltip('Pin sidebar'));
+    // The pin is part of the open rail only: the slim rail reserves no pin
+    // row, so opening never pushes the destinations down or draws an icon in
+    // a second size. Hovering opens the rail again, pin included.
+    expect(find.byTooltip('Pin sidebar'), findsNothing);
+    expect(find.text('Digos City'), findsNothing);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: itemRect.center);
+    addTearDown(mouse.removePointer);
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
 
-    expect(find.byTooltip('Unpin sidebar'), findsOneWidget);
-    // The branded header only renders once the rail has slid back open.
+    expect(find.byTooltip('Pin sidebar'), findsOneWidget);
     expect(find.text('Digos City'), findsOneWidget);
-    expect(find.byTooltip('Pin sidebar'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -361,15 +431,24 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
     await tester.tap(find.byTooltip('Unpin sidebar'));
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
-    expect(find.byTooltip('Pin sidebar'), findsOneWidget);
+    // Slim rail: no pin row and no brand line, so nothing shifts when the
+    // rail opens again.
+    expect(find.byTooltip('Pin sidebar'), findsNothing);
+    expect(find.text('Chapter console'), findsNothing);
 
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(30, 300));
+    addTearDown(mouse.removePointer);
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(find.byTooltip('Pin sidebar'), findsOneWidget);
+    expect(find.text('Chapter console'), findsOneWidget);
     await tester.tap(find.byTooltip('Pin sidebar'));
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
     expect(find.byTooltip('Unpin sidebar'), findsOneWidget);
-    expect(find.text('Chapter console'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -388,6 +467,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
     // Four destinations fit a phone, so the bar needs no scroll indicator; the
     // moderation queue is reached from inside Users instead.
@@ -396,6 +476,56 @@ void main() {
     expect(find.text('Moderation'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'moderation panel groups its filter and account tools on a phone',
+    (tester) async {
+      await usePhone(tester);
+      final staff = repo.userById('USR-010')!;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: TabangTheme.light,
+          home: Scaffold(body: ChatModerationPage(currentUser: staff)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Title and the list filter come first; the account tools sit together in
+      // their own labelled panel instead of being mixed in with the switch.
+      expect(find.text('Moderation'), findsOneWidget);
+      expect(find.text('Accounts & reports'), findsOneWidget);
+      final chipFinder = find.byKey(const ValueKey('moderationFlaggedOnly'));
+      expect(tester.widget<FilterChip>(chipFinder).selected, isTrue);
+      await tester.tap(chipFinder);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilterChip>(chipFinder).selected, isFalse);
+      await tester.tap(chipFinder);
+      await tester.pumpAndSettle();
+
+      final reports = find.byKey(const ValueKey('moderationReports'));
+      final keywords = find.byKey(const ValueKey('moderationKeywords'));
+      expect(reports, findsOneWidget);
+      expect(keywords, findsOneWidget);
+      for (final finder in [reports, keywords]) {
+        final rect = tester.getRect(finder);
+        expect(rect.left, greaterThanOrEqualTo(0));
+        expect(rect.right, lessThanOrEqualTo(360));
+      }
+
+      await tester.tap(keywords);
+      await tester.pumpAndSettle();
+      expect(find.text('Flag keywords'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(reports);
+      await tester.pumpAndSettle();
+      expect(find.text('User reports'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('slim rails setting hides the bottom-bar labels', (tester) async {
     await usePhone(tester);
@@ -410,6 +540,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.labelBehavior, NavigationDestinationLabelBehavior.alwaysHide);
@@ -452,6 +583,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
     // Other destinations now carry unlabeled "new activity" dots, so pick the
     // navigation badge that actually carries the message count label.
@@ -490,6 +622,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await dismissTours(tester);
 
       // The six destinations need more than 360 px, so the bar scrolls and
       // carries a scrollbar at its top edge.
@@ -535,6 +668,316 @@ void main() {
     },
   );
 
+  testWidgets(
+    'slow phone scrolling with small backtracks hides the bar once, no flicker',
+    (tester) async {
+      await usePhone(tester);
+      await tester.pumpWidget(
+        host(
+          DonorShell(
+            user: repo.userById('USR-001')!,
+            themeMode: ThemeMode.light,
+            onThemeModeChanged: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await dismissTours(tester);
+
+      // Settled height of the bar container (80 = shown, 0 = hidden). Each
+      // probe lets the 220 ms slide finish so an in-between frame is never
+      // mistaken for a state change.
+      Future<double> barHeight() async {
+        await tester.pump(const Duration(milliseconds: 260));
+        return tester
+            .getSize(find.byKey(const ValueKey('phoneNavigationBar')))
+            .height;
+      }
+
+      final feed = find
+          .descendant(
+            of: find.byType(DiscoverPage),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          )
+          .first;
+      expect(await barHeight(), 80);
+
+      // A slow, careful drag toward the end: five small steps forward and
+      // then a short 6 px drift back, over and over. The net movement is
+      // steadily downward (toward the end), so the bar should hide once and
+      // stay hidden for the rest of the downward scroll.
+      final gesture = await tester.startGesture(tester.getCenter(feed));
+      var hides = 0;
+      var reappearedWhileScrollingDown = 0;
+      var hidden = false;
+      for (var i = 0; i < 90; i++) {
+        final dy = i % 6 == 5 ? 6.0 : -5.0;
+        await gesture.moveBy(Offset(0, dy));
+        await tester.pump(const Duration(milliseconds: 32));
+        final height = await barHeight();
+        if (height == 0 && !hidden) {
+          hidden = true;
+          hides++;
+        } else if (height == 80 && hidden) {
+          reappearedWhileScrollingDown++;
+        }
+      }
+      expect(hidden, isTrue, reason: 'a sustained downward drag hides the bar');
+      expect(hides, 1, reason: 'the bar hides once, not repeatedly');
+      expect(
+        reappearedWhileScrollingDown,
+        0,
+        reason: 'small backtracks must not pop the bar back up mid-scroll',
+      );
+
+      // A deliberate upward scroll brings it back.
+      for (var i = 0; i < 6; i++) {
+        await gesture.moveBy(const Offset(0, 24));
+        await tester.pump(const Duration(milliseconds: 32));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(
+        await barHeight(),
+        80,
+        reason: 'scrolling back up restores the bar',
+      );
+
+      // A fresh downward drag must hide the bar again. The upward run above
+      // gained no "debt" that the next downward scroll would have to pay off
+      // first (a clamp bug once left the bar stuck visible after any upward
+      // scroll).
+      final again = await tester.startGesture(tester.getCenter(feed));
+      for (var i = 0; i < 6; i++) {
+        await again.moveBy(const Offset(0, -20));
+        await tester.pump(const Duration(milliseconds: 32));
+      }
+      // Pause before lifting so the drag does not turn into a fling.
+      await tester.pump(const Duration(milliseconds: 200));
+      await again.up();
+      await tester.pumpAndSettle();
+      expect(
+        await barHeight(),
+        0,
+        reason: 'scrolling down again hides the bar right away',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('mouse-wheel ticks add up like a drag for the phone bottom bar', (
+    tester,
+  ) async {
+    await usePhone(tester);
+    await tester.pumpWidget(
+      host(
+        DonorShell(
+          user: repo.userById('USR-001')!,
+          themeMode: ThemeMode.light,
+          onThemeModeChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await dismissTours(tester);
+
+    Future<double> barHeight() async {
+      await tester.pump(const Duration(milliseconds: 260));
+      return tester
+          .getSize(find.byKey(const ValueKey('phoneNavigationBar')))
+          .height;
+    }
+
+    final feed = find
+        .descendant(
+          of: find.byType(DiscoverPage),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          ),
+        )
+        .first;
+    expect(await barHeight(), 80);
+
+    // Every wheel tick arrives as its own start/update/end cycle, so the
+    // run has to survive between ticks: a dozen small 5 px notches toward
+    // the end (60 px, with a 6 px drift back every sixth tick) hide the bar
+    // once and keep it hidden while the wheel keeps turning down.
+    final wheel = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(wheel.hover(tester.getCenter(feed)));
+    var hides = 0;
+    var reappearedWhileScrollingDown = 0;
+    var hidden = false;
+    for (var i = 0; i < 30; i++) {
+      final dy = i % 6 == 5 ? -6.0 : 5.0;
+      await tester.sendEventToBinding(wheel.scroll(Offset(0, dy)));
+      await tester.pump(const Duration(milliseconds: 40));
+      final height = await barHeight();
+      if (height == 0 && !hidden) {
+        hidden = true;
+        hides++;
+      } else if (height == 80 && hidden) {
+        reappearedWhileScrollingDown++;
+      }
+    }
+    expect(hidden, isTrue, reason: 'small wheel ticks accumulate to hide');
+    expect(hides, 1, reason: 'the bar hides once, not on every tick');
+    expect(reappearedWhileScrollingDown, 0);
+
+    // A few upward notches bring the bar back, and turning the wheel down
+    // again hides it once more.
+    for (var i = 0; i < 8; i++) {
+      await tester.sendEventToBinding(wheel.scroll(const Offset(0, -5)));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(await barHeight(), 80, reason: 'upward notches reveal the bar');
+    for (var i = 0; i < 22; i++) {
+      await tester.sendEventToBinding(wheel.scroll(const Offset(0, 5)));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(await barHeight(), 0, reason: 'downward notches hide it again');
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<void> openOperations(WidgetTester tester, String section) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: TabangTheme.light,
+        home: AdminShell(
+          user: repo.userById('USR-011')!,
+          themeMode: ThemeMode.light,
+          onThemeModeChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await dismissTours(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Operations'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await dismissTours(tester);
+    expect(find.text('City map'), findsOneWidget);
+    expect(find.text('Blood drives'), findsOneWidget);
+    expect(find.text('Facilities'), findsOneWidget);
+    await tester.tap(find.text(section));
+    await tester.pumpAndSettle();
+    await dismissTours(tester);
+  }
+
+  testWidgets(
+    'Inventory requests keep the bar hidden between spaced mouse-wheel notches',
+    (tester) async {
+      await usePhone(tester);
+      tester.view.physicalSize = const Size(412, 626);
+      await openOperations(tester, 'Inventory');
+      await tester.tap(find.byKey(const ValueKey('inventoryTab-1')));
+      await tester.pumpAndSettle();
+
+      final feed = find
+          .descendant(
+            of: find.byType(InventoryManagementPage),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final position = tester.state<ScrollableState>(feed).position;
+      final bar = find.byKey(const ValueKey('phoneNavigationBar'));
+      double height() => tester.getSize(bar).height;
+      final wheel = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(
+        wheel.hover(tester.getRect(feed).bottomCenter - const Offset(0, 55)),
+      );
+      expect(height(), 80);
+
+      // Windows sends a complete scroll sequence for each wheel notch. Sample
+      // through the animation and idle gap: even a temporary bounce is a bug.
+      Future<void> notch(double dy) async {
+        final before = position.pixels;
+        var previous = height();
+        await tester.sendEventToBinding(wheel.scroll(Offset(0, dy)));
+        await tester.pump();
+        for (var i = 0; i < 14; i++) {
+          await tester.pump(const Duration(milliseconds: 40));
+          final current = height();
+          expect(
+            current,
+            dy > 0
+                ? lessThanOrEqualTo(previous)
+                : greaterThanOrEqualTo(previous),
+          );
+          previous = current;
+        }
+        expect(position.pixels, closeTo(before + dy, 1));
+        expect(position.extentAfter, greaterThan(140));
+        expect(height(), dy > 0 ? 0 : 80);
+      }
+
+      for (var i = 0; i < 6; i++) {
+        await notch(120);
+      }
+      await tester.pump(const Duration(seconds: 2));
+      expect(height(), 0);
+      await notch(-120);
+      await notch(120);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'hiding the staff bar on Register does not bounce it back from cached sections',
+    (tester) async {
+      await usePhone(tester);
+      await openOperations(tester, 'Donor register');
+      expect(find.byType(DonorRegisterPage), findsOneWidget);
+
+      // Map, Inventory and Drives stay mounted in the workspace's IndexedStack
+      // with their lists at the top. Sliding the bar away grows the page by
+      // 80 px; those hidden lists then report fresh metrics from offset 0,
+      // which must not be mistaken for the visible page reaching its edge.
+      final feed = find
+          .descendant(
+            of: find.byType(DonorRegisterPage),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          )
+          .first;
+      double barHeight() => tester
+          .getSize(find.byKey(const ValueKey('phoneNavigationBar')))
+          .height;
+
+      await tester.drag(feed, const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(barHeight(), 0, reason: 'the bar stays hidden on Register');
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        barHeight(),
+        0,
+        reason: 'cached sections must not pop the bar back up',
+      );
+
+      // Upward drag restores it, and a fresh downward drag hides it again.
+      await tester.drag(feed, const Offset(0, 120));
+      await tester.pumpAndSettle();
+      expect(barHeight(), 80, reason: 'scrolling back up restores the bar');
+      await tester.drag(feed, const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(barHeight(), 0, reason: 'scrolling down again hides the bar');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('pinning the phone bar keeps it visible on long swipes', (
     tester,
   ) async {
@@ -549,6 +992,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
     double barHeight() =>
         tester.getSize(find.byKey(const ValueKey('phoneNavigationBar'))).height;
@@ -615,6 +1059,7 @@ void main() {
 
     // The rail pin lives in the sidebar; Settings only carries the slim
     // switch, so there is no disabled control to click on.
+    expect(find.text('Pin bottom bar'), findsNothing);
     expect(switchFor('Slim navigation rails').value, isFalse);
     expect(find.text('Keep the sidebar pinned open'), findsNothing);
     expect(find.text('slim=off pin=on'), findsOneWidget);
@@ -633,7 +1078,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('sidebar pin reopens the rail from slim mode', (tester) async {
+  testWidgets('sidebar pin lives in the open rail, not the slim one', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -645,17 +1092,30 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await dismissTours(tester);
 
-    // Slim rails on, sidebar unpinned: icon-only rail, pin still reachable.
-    expect(find.byTooltip('Pin sidebar'), findsOneWidget);
+    // Slim rails on, sidebar unpinned: icon-only rail. The pin and wordmark
+    // belong to the open rail, so neither is drawn here.
+    expect(find.byTooltip('Pin sidebar'), findsNothing);
     expect(find.text('Digos City'), findsNothing);
 
-    await tester.tap(find.byTooltip('Pin sidebar'));
+    // Turning slim rails off (Settings owns that switch) lets the rail open on
+    // hover, where the pin lives. Pinning keeps it open without the pointer.
+    final host = tester.state<_ShellHostState>(find.byType(_ShellHost));
+    host.setSlimRail(false);
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(30, 300));
+    addTearDown(mouse.removePointer);
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
 
-    // Pinning exits slim, so the rail slides open with its labels.
     expect(find.text('Digos City'), findsOneWidget);
+    expect(find.byTooltip('Pin sidebar'), findsOneWidget);
+    await tester.tap(find.byTooltip('Pin sidebar'));
+    await mouse.moveTo(const Offset(500, 300));
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
     expect(find.byTooltip('Unpin sidebar'), findsOneWidget);
+    expect(find.text('Digos City'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
@@ -714,6 +1174,9 @@ class _ShellHostState extends State<_ShellHost> {
   ThemeMode theme = ThemeMode.light;
   bool compactNav = true;
   bool railPinned = false;
+
+  /// Mirrors the Settings switch, which the root app shares with the shell.
+  void setSlimRail(bool value) => setState(() => compactNav = value);
 
   @override
   Widget build(BuildContext context) {

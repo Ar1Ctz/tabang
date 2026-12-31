@@ -293,90 +293,150 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Title, count and the two list tools form two groups: the
+                // title block on the left, with the thread count as a pill
+                // beside it, and one rounded toolbar on the right holding the
+                // sort menu and the compose button. The old layout floated two
+                // loose icons beside a two-line title; the count under the
+                // title read as a second heading and the icons looked adrift.
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // The two-pane layout gives this list a fixed 300 px. The
-                    // thread count moved under the title and the sort control
-                    // became icon-only: count + "Recent" + compose in one row
-                    // crowded the controls into each other.
+                    Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: context.isDark
+                            ? TabangColors.crimson.withValues(alpha: 0.24)
+                            : TabangColors.crimsonSoft,
+                        borderRadius: BorderRadius.circular(TabangRadius.sm),
+                      ),
+                      child: Icon(
+                        Icons.forum_outlined,
+                        size: 18,
+                        color: context.isDark
+                            ? const Color(0xFFFFB4A8)
+                            : TabangColors.crimson,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
+                      child: Row(
                         children: [
-                          Text(
-                            'Conversations',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.2,
-                              color: context.textColor,
+                          Flexible(
+                            child: Text(
+                              'Conversations',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.2,
+                                color: context.textColor,
+                              ),
                             ),
                           ),
-                          if (threads.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 1),
-                              child: Text(
-                                '${threads.length} conversation'
-                                '${threads.length == 1 ? '' : 's'}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: context.textMuted,
+                          if (threads.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Semantics(
+                              label:
+                                  '${threads.length} conversation'
+                                  '${threads.length == 1 ? '' : 's'}',
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: context.surfaceAlt,
+                                  borderRadius: BorderRadius.circular(
+                                    TabangRadius.pill,
+                                  ),
+                                  border: Border.all(color: context.border),
+                                ),
+                                child: Text(
+                                  '${threads.length}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    height: 1.15,
+                                    color: context.textMuted,
+                                  ),
                                 ),
                               ),
                             ),
+                          ],
                         ],
                       ),
                     ),
-                    PopupMenuButton<_ThreadSort>(
-                      tooltip: _sort == _ThreadSort.recent
-                          ? 'Sorted by most recent — change'
-                          : 'Sorted alphabetically — change',
-                      initialValue: _sort,
-                      onSelected: (v) => setState(() => _sort = v),
-                      itemBuilder: (context) => const [
-                        PopupMenuItem(
-                          value: _ThreadSort.recent,
-                          child: Text(
-                            'Most recent',
-                            style: TextStyle(fontSize: 13),
-                          ),
+                    if (threads.length > 1 || widget.allowNewConversation) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: context.surfaceAlt,
+                          borderRadius: BorderRadius.circular(TabangRadius.sm),
+                          border: Border.all(color: context.border),
                         ),
-                        PopupMenuItem(
-                          value: _ThreadSort.alpha,
-                          child: Text(
-                            'Alphabetical (A–Z)',
-                            style: TextStyle(fontSize: 13),
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // Sorting one thread does nothing, so the menu
+                            // only appears once there is a choice to make.
+                            if (threads.length > 1)
+                              PopupMenuButton<_ThreadSort>(
+                                tooltip: _sort == _ThreadSort.recent
+                                    ? 'Sorted by most recent — change'
+                                    : 'Sorted alphabetically — change',
+                                initialValue: _sort,
+                                padding: EdgeInsets.zero,
+                                onSelected: (v) => setState(() => _sort = v),
+                                itemBuilder: (context) => const [
+                                  PopupMenuItem(
+                                    value: _ThreadSort.recent,
+                                    child: Text(
+                                      'Most recent',
+                                      style: TextStyle(fontSize: 14),
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: _ThreadSort.alpha,
+                                    child: Text(
+                                      'Alphabetical (A–Z)',
+                                      style: TextStyle(fontSize: 14),
+                                    ),
+                                  ),
+                                ],
+                                child: SizedBox(
+                                  width: 30,
+                                  height: 30,
+                                  child: Center(
+                                    child: Icon(
+                                      Icons.sort,
+                                      size: 18,
+                                      color: context.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (widget.allowNewConversation)
+                              IconButton(
+                                tooltip: 'New conversation',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 30,
+                                  height: 30,
+                                ),
+                                icon: const Icon(
+                                  Icons.add_comment_outlined,
+                                  size: 18,
+                                ),
+                                onPressed: () =>
+                                    _showNewConversationDialog(context),
+                              ),
+                          ],
                         ),
-                      ],
-                      child: SizedBox(
-                        width: 32,
-                        height: 32,
-                        child: Center(
-                          child: Icon(
-                            Icons.sort,
-                            size: 18,
-                            color: context.textMuted,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (widget.allowNewConversation) ...[
-                      const SizedBox(width: 2),
-                      IconButton(
-                        tooltip: 'New conversation',
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 32,
-                          height: 32,
-                        ),
-                        icon: const Icon(Icons.add_comment_outlined, size: 18),
-                        onPressed: () => _showNewConversationDialog(context),
                       ),
                     ],
                   ],
@@ -385,7 +445,7 @@ class _ChatPageState extends State<ChatPage> {
                 TextField(
                   controller: _search,
                   onChanged: (v) => setState(() => _query = v),
-                  style: const TextStyle(fontSize: 13.5),
+                  style: const TextStyle(fontSize: 14),
                   decoration: InputDecoration(
                     hintText: 'Search people or messages',
                     isDense: true,
@@ -394,7 +454,7 @@ class _ChatPageState extends State<ChatPage> {
                         ? null
                         : IconButton(
                             tooltip: 'Clear search',
-                            icon: const Icon(Icons.close, size: 15),
+                            icon: const Icon(Icons.close, size: 16),
                             onPressed: () {
                               _search.clear();
                               setState(() => _query = '');
@@ -421,7 +481,7 @@ class _ChatPageState extends State<ChatPage> {
                                 _showNewConversationDialog(context),
                             icon: const Icon(
                               Icons.add_comment_outlined,
-                              size: 15,
+                              size: 16,
                             ),
                             label: const Text('New conversation'),
                           )
@@ -545,7 +605,7 @@ class _ChatPageState extends State<ChatPage> {
                           const SizedBox(width: 4),
                           const Icon(
                             Icons.lock_open,
-                            size: 12,
+                            size: 13,
                             color: TabangColors.teal,
                           ),
                         ],
@@ -553,7 +613,7 @@ class _ChatPageState extends State<ChatPage> {
                           const SizedBox(width: 4),
                           const Icon(
                             Icons.block,
-                            size: 12,
+                            size: 13,
                             color: TabangColors.danger,
                           ),
                         ],
@@ -565,7 +625,7 @@ class _ChatPageState extends State<ChatPage> {
                           const SizedBox(width: 4),
                           Icon(
                             Icons.volume_off,
-                            size: 12,
+                            size: 13,
                             color: context.textMuted,
                           ),
                         ],
@@ -580,7 +640,7 @@ class _ChatPageState extends State<ChatPage> {
                               Text(
                                 formatRelative(last.sentAt),
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   color: unread > 0
                                       ? TabangColors.crimson
                                       : context.textMuted,
@@ -605,7 +665,7 @@ class _ChatPageState extends State<ChatPage> {
                                 child: Text(
                                   unread > 99 ? '99+' : '$unread',
                                   style: const TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                     color: Colors.white,
                                   ),
@@ -626,7 +686,7 @@ class _ChatPageState extends State<ChatPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         height: 1.35,
                         fontWeight: unread > 0
                             ? FontWeight.w600
@@ -668,12 +728,13 @@ class _ChatPageState extends State<ChatPage> {
                             ],
                           ),
                         ),
-                        if (last != null && last.senderId == widget.user.id) ...[
+                        if (last != null &&
+                            last.senderId == widget.user.id) ...[
                           const SizedBox(width: 6),
                           Text(
                             'You',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: context.textMuted,
                             ),
@@ -861,7 +922,7 @@ class _ChatPageState extends State<ChatPage> {
                               : thread.identityRevealed
                               ? Icons.lock_open
                               : Icons.lock_outline,
-                          size: 12,
+                          size: 13,
                           color:
                               thread.identityRevealed &&
                                   !_isChapter(thread) &&
@@ -887,7 +948,7 @@ class _ChatPageState extends State<ChatPage> {
                                 : 'Identity protected',
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               color: context.textMuted,
                             ),
                           ),
@@ -943,12 +1004,12 @@ class _ChatPageState extends State<ChatPage> {
                   if (!thread.identityRevealed && requestedByOther) ...[
                     TextButton.icon(
                       onPressed: () => _acceptReveal(context, thread),
-                      icon: const Icon(Icons.lock_open, size: 14),
+                      icon: const Icon(Icons.lock_open, size: 15),
                       label: const Text('Accept reveal'),
                     ),
                     IconButton(
                       tooltip: 'Decline reveal',
-                      icon: const Icon(Icons.close, size: 15),
+                      icon: const Icon(Icons.close, size: 16),
                       onPressed: () => _repo.declineIdentityReveal(
                         thread.id,
                         widget.user.id,
@@ -963,7 +1024,7 @@ class _ChatPageState extends State<ChatPage> {
                   else if (!thread.identityRevealed)
                     TextButton.icon(
                       onPressed: () => _requestReveal(context, thread),
-                      icon: const Icon(Icons.visibility_outlined, size: 14),
+                      icon: const Icon(Icons.visibility_outlined, size: 15),
                       label: const Text('Request reveal'),
                     ),
                   IconButton(
@@ -1021,14 +1082,14 @@ class _ChatPageState extends State<ChatPage> {
             color: context.dangerBg,
             child: Row(
               children: [
-                const Icon(Icons.block, size: 14, color: TabangColors.danger),
+                const Icon(Icons.block, size: 15, color: TabangColors.danger),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     blockedByOther
                         ? 'This user has blocked you. Messages are disabled.'
                         : 'You blocked this user. Unblock to send messages.',
-                    style: const TextStyle(fontSize: 11.5),
+                    style: const TextStyle(fontSize: 12.5),
                   ),
                 ),
               ],
@@ -1115,7 +1176,7 @@ class _ChatPageState extends State<ChatPage> {
                               : 'Sending as ${widget.user.alias} · '
                                     '${widget.user.role.label}',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: context.textMuted,
                           ),
                         ),
@@ -1130,7 +1191,7 @@ class _ChatPageState extends State<ChatPage> {
                       controller: _composer,
                       enabled: !thread.isMuted && !blocked,
                       onSubmitted: (_) => _send(),
-                      style: const TextStyle(fontSize: 12.5),
+                      style: const TextStyle(fontSize: 13.5),
                       decoration: InputDecoration(
                         hintText: blocked
                             ? 'Messaging disabled while blocked'
@@ -1141,7 +1202,7 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: TabangSpace.sm),
+                  const SizedBox(width: TabangSpace.md),
                   IconButton.filled(
                     onPressed: thread.isMuted || blocked ? null : _send,
                     icon: const Icon(Icons.send, size: 17),
@@ -1203,7 +1264,7 @@ class _ChatPageState extends State<ChatPage> {
                           ? '${message.senderAlias} · ${senderRole!.label}'
                           : message.senderAlias,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w700,
                         color: context.textMuted,
                       ),
@@ -1241,7 +1302,7 @@ class _ChatPageState extends State<ChatPage> {
                 Text(
                   message.text,
                   style: TextStyle(
-                    fontSize: 13.5,
+                    fontSize: 14,
                     height: 1.45,
                     color: mine ? Colors.white : context.textColor,
                   ),
@@ -1253,7 +1314,7 @@ class _ChatPageState extends State<ChatPage> {
                     Text(
                       formatRelative(message.sentAt),
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.5,
                         color: mine
                             ? Colors.white.withValues(alpha: 0.78)
                             : context.textMuted,
@@ -1263,7 +1324,7 @@ class _ChatPageState extends State<ChatPage> {
                       const SizedBox(width: 5),
                       Icon(
                         Icons.warning_amber_rounded,
-                        size: 12,
+                        size: 13,
                         color: mine ? Colors.white : TabangColors.danger,
                       ),
                     ],
@@ -1272,7 +1333,7 @@ class _ChatPageState extends State<ChatPage> {
                       Text(
                         '· Seen',
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w700,
                           color: mine
                               ? Colors.white.withValues(alpha: 0.88)
@@ -1332,7 +1393,7 @@ class _ChatPageState extends State<ChatPage> {
                   TextField(
                     autofocus: true,
                     onChanged: (value) => setDialogState(() => query = value),
-                    style: const TextStyle(fontSize: 13),
+                    style: const TextStyle(fontSize: 14),
                     decoration: const InputDecoration(
                       isDense: true,
                       hintText: 'Search staff, donors or community members',
@@ -1346,7 +1407,7 @@ class _ChatPageState extends State<ChatPage> {
                             child: Text(
                               'No accounts match that search.',
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13.5,
                                 color: dialogContext.textMuted,
                               ),
                             ),
@@ -1380,7 +1441,7 @@ class _ChatPageState extends State<ChatPage> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 12.5,
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -1389,11 +1450,11 @@ class _ChatPageState extends State<ChatPage> {
                                   ' · ${candidate.barangay}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11),
+                                  style: const TextStyle(fontSize: 12),
                                 ),
                                 trailing: const Icon(
                                   Icons.chat_bubble_outline,
-                                  size: 16,
+                                  size: 17,
                                 ),
                                 onTap: () {
                                   final thread = _repo.startConversation(
@@ -1440,10 +1501,11 @@ class _ChatPageState extends State<ChatPage> {
         title: const Text('Request identity reveal?'),
         content: const Text(
           'TABANG keeps both parties anonymous until both explicitly agree. '
-          'This sends a request; your real name and contact number are shown '
+          'Your name and contact number are shared '
           'only after the other party accepts.',
-          style: TextStyle(fontSize: 13, height: 1.6),
+          style: TextStyle(fontSize: 14, height: 1.6),
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1474,8 +1536,9 @@ class _ChatPageState extends State<ChatPage> {
         content: const Text(
           'Both of you have now agreed. Your real name and contact number '
           'will be visible to the other party for this conversation.',
-          style: TextStyle(fontSize: 13, height: 1.6),
+          style: TextStyle(fontSize: 14, height: 1.6),
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1512,8 +1575,9 @@ class _ChatPageState extends State<ChatPage> {
         content: const Text(
           'They will not be able to send you messages in this conversation. '
           'Reports already submitted remain with chapter staff.',
-          style: TextStyle(fontSize: 13, height: 1.6),
+          style: TextStyle(fontSize: 14, height: 1.6),
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1523,8 +1587,9 @@ class _ChatPageState extends State<ChatPage> {
             onPressed: () {
               _repo.blockUser(widget.user.id, otherId);
               Navigator.pop(context);
-              ScaffoldMessenger.of(context)
-                  .showSnackBar(const TabangSnackBar(content: Text('User blocked.')));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const TabangSnackBar(content: Text('User blocked.')),
+              );
             },
             child: const Text('Block'),
           ),
@@ -1565,7 +1630,7 @@ class _ChatPageState extends State<ChatPage> {
                   'Select a reason and explain what happened. Reports are '
                   'reviewed by chapter staff.',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     height: 1.45,
                     color: dialogContext.textMuted,
                   ),
@@ -1589,7 +1654,7 @@ class _ChatPageState extends State<ChatPage> {
                                 value: r,
                                 title: Text(
                                   r,
-                                  style: const TextStyle(fontSize: 12.5),
+                                  style: const TextStyle(fontSize: 13.5),
                                 ),
                                 contentPadding: EdgeInsets.zero,
                                 dense: true,
@@ -1603,7 +1668,7 @@ class _ChatPageState extends State<ChatPage> {
                   onChanged: (value) => details = value,
                   maxLines: 3,
                   minLines: 2,
-                  style: const TextStyle(fontSize: 12.5),
+                  style: const TextStyle(fontSize: 13.5),
                   decoration: const InputDecoration(
                     labelText: 'Explain what happened',
                     hintText:
@@ -1615,6 +1680,7 @@ class _ChatPageState extends State<ChatPage> {
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),

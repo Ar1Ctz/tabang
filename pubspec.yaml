@@ -2,7 +2,7 @@ name: tabang
 description: "TABANG - Transfusion Access, Blood Availability and Network Guidance. A centralized donor management system for Digos City."
 publish_to: 'none'
 
-version: 2.2.0+4
+version: 2.3.0+7
 
 environment:
   sdk: ^3.13.0
@@ -14,9 +14,16 @@ dependencies:
 
   # --- UI & Icons ---
   cupertino_icons: ^1.0.8
+  shared_preferences: ^2.5.5
 
   # --- Credential hashing for the local auth store ---
   crypto: ^3.0.3
+  http: ^1.6.0
+  pdf: ^3.14.0
+  printing: ^5.16.0
+  pointycastle: ^4.0.0
+  supabase_flutter: ^2.17.2
+  web: ^1.1.1
 
   # --- Maps ---
   # Find Donor uses a FlutterMap vector map whose barangay topology ships in

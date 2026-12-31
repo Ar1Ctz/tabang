@@ -107,56 +107,51 @@ class TabangDropdown<T> extends StatefulWidget {
 
 class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
   bool _open = false;
+  final GlobalKey<FormFieldState<T>> _field = GlobalKey<FormFieldState<T>>();
 
-  String _labelOf(DropdownMenuItem<T> item) {
-    final child = item.child;
-    if (child is Text) return child.data ?? '';
-    if (child is RichText) return child.text.toPlainText();
-    return item.value?.toString() ?? '';
+  T? get _externalValue => widget.value ?? widget.initialValue;
+
+  @override
+  void didUpdateWidget(covariant TabangDropdown<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = oldWidget.value ?? oldWidget.initialValue;
+    final after = _externalValue;
+    if (before != after) {
+      // The page changed the selection from outside the sheet (a stock card
+      // acting as a filter, or a Clear button). The field keeps its own form
+      // state, so mirror the new choice into it.
+      _field.currentState?.didChange(after);
+    }
   }
 
   Future<void> _pick(FormFieldState<T> field) async {
     if (!widget.enabled) return;
     setState(() => _open = true);
-    // The sheet returns a _Picked wrapper, not the bare value: several filters
-    // use a null value for their "All …" option, which would otherwise be
-    // indistinguishable from dismissing the sheet and could never be chosen.
-    final picked = await showModalBottomSheet<_Picked<T>>(
+    await showTabangPicker<T>(
       context: context,
-      backgroundColor: context.surface,
-      showDragHandle: true,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(TabangRadius.lg),
-        ),
-      ),
-      builder: (sheetContext) => _Picker<T>(
-        items: widget.items,
-        labelOf: _labelOf,
-        selected: field.value,
-        title: widget.title ?? widget.decoration?.labelText,
-        searchThreshold: widget.searchThreshold,
-        searchHint: widget.searchHint,
-        emptyLabel: widget.emptyLabel,
-        countFor: widget.countFor,
-      ),
+      items: widget.items,
+      selected: field.value,
+      title: widget.title ?? widget.decoration?.labelText,
+      searchThreshold: widget.searchThreshold,
+      searchHint: widget.searchHint,
+      emptyLabel: widget.emptyLabel,
+      countFor: widget.countFor,
+      onSelected: (value) {
+        if (!mounted) return;
+        field.didChange(value);
+        widget.onChanged?.call(value);
+      },
     );
-    if (!mounted) return;
-    setState(() => _open = false);
-    // A sheet dismissed by tapping outside returns null; a real choice — even
-    // one that clears the filter — returns a wrapper.
-    if (picked == null) return;
-    field.didChange(picked.value);
-    widget.onChanged?.call(picked.value);
+    if (mounted) setState(() => _open = false);
   }
 
   @override
   Widget build(BuildContext context) {
     final decoration = widget.decoration ?? const InputDecoration();
-    final selected = widget.value ?? widget.initialValue;
+    final selected = _externalValue;
 
     return FormField<T>(
+      key: _field,
       initialValue: selected,
       validator: widget.validator,
       autovalidateMode: widget.autovalidateMode ?? AutovalidateMode.disabled,
@@ -182,7 +177,7 @@ class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
             if (caption != null && caption.isNotEmpty) ...[
               Text(
                 caption,
-                style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                style: TextStyle(fontSize: 12.5, color: context.textMuted),
               ),
               const SizedBox(height: 4),
             ],
@@ -210,7 +205,7 @@ class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
                             child: DefaultTextStyle.merge(
                               style:
                                   (widget.style ??
-                                          const TextStyle(fontSize: 13.5))
+                                          const TextStyle(fontSize: 14))
                                       .copyWith(
                                         color: current == null
                                             ? context.textMuted
@@ -226,8 +221,9 @@ class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
                                         )
                                   : Text(
                                       _labelOf(chosenItem),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                      key: const ValueKey(
+                                        'tabangDropdownSelected',
+                                      ),
                                     ),
                             ),
                           ),
@@ -258,7 +254,7 @@ class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
                 child: Text(
                   field.errorText!,
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     color: TabangColors.danger,
                   ),
                 ),
@@ -268,7 +264,7 @@ class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
                 padding: const EdgeInsets.only(top: 4, left: 2),
                 child: Text(
                   decoration.helperText!,
-                  style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                  style: TextStyle(fontSize: 12.5, color: context.textMuted),
                 ),
               ),
           ],
@@ -276,6 +272,53 @@ class _TabangDropdownState<T> extends State<TabangDropdown<T>> {
       },
     );
   }
+}
+
+String _labelOf<T>(DropdownMenuItem<T> item) {
+  final child = item.child;
+  if (child is Text) return child.data ?? '';
+  if (child is RichText) return child.text.toPlainText();
+  return item.value?.toString() ?? '';
+}
+
+/// Opens the same searchable picker from a form field or a table heading.
+/// Dismissing keeps the selection; choosing the null option explicitly clears it.
+Future<void> showTabangPicker<T>({
+  Key? sheetKey,
+  required BuildContext context,
+  required List<DropdownMenuItem<T>> items,
+  required T? selected,
+  required String? title,
+  required ValueChanged<T?> onSelected,
+  int searchThreshold = 12,
+  String searchHint = 'Search',
+  String emptyLabel = 'No matches',
+  int? Function(T?)? countFor,
+}) async {
+  final picked = await showModalBottomSheet<_Picked<T>>(
+    context: context,
+    backgroundColor: context.surface,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(TabangRadius.lg),
+      ),
+    ),
+    builder: (_) => _Picker<T>(
+      key: sheetKey,
+      items: items,
+      labelOf: _labelOf,
+      selected: selected,
+      title: title,
+      searchThreshold: searchThreshold,
+      searchHint: searchHint,
+      emptyLabel: emptyLabel,
+      countFor: countFor,
+    ),
+  );
+  if (context.mounted && picked != null) onSelected(picked.value);
 }
 
 /// Wrapper so a chosen option with a null value (an "All …" filter) can be
@@ -288,6 +331,7 @@ class _Picked<T> {
 /// The option list: search first (for long lists), then the rows.
 class _Picker<T> extends StatefulWidget {
   const _Picker({
+    super.key,
     required this.items,
     required this.labelOf,
     required this.selected,
@@ -335,11 +379,11 @@ class _PickerState<T> extends State<_Picker<T>> {
 
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           TabangSpace.md,
           0,
           TabangSpace.md,
-          TabangSpace.md,
+          TabangSpace.md + MediaQuery.viewInsetsOf(context).bottom,
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 420),
@@ -366,7 +410,7 @@ class _PickerState<T> extends State<_Picker<T>> {
                     controller: _search,
                     autofocus: false,
                     onChanged: (value) => setState(() => _query = value),
-                    style: const TextStyle(fontSize: 13.5),
+                    style: const TextStyle(fontSize: 14),
                     decoration: InputDecoration(
                       hintText: widget.searchHint,
                       isDense: true,
@@ -381,7 +425,7 @@ class _PickerState<T> extends State<_Picker<T>> {
                         child: Text(
                           widget.emptyLabel,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: context.textMuted,
                           ),
                         ),
@@ -421,7 +465,7 @@ class _PickerState<T> extends State<_Picker<T>> {
                                   Expanded(
                                     child: DefaultTextStyle.merge(
                                       style: TextStyle(
-                                        fontSize: 13.5,
+                                        fontSize: 14,
                                         fontWeight: isSelected
                                             ? FontWeight.w700
                                             : FontWeight.w400,
@@ -486,7 +530,7 @@ class _CountBadge extends StatelessWidget {
           child: Text(
             '$count',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.w700,
               color: fg,
             ),

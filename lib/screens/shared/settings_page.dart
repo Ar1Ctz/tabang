@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../../core/models.dart';
 import '../../core/repository.dart';
+import '../../core/text_scale.dart';
 import '../../theme.dart';
 import '../../widgets/layout.dart';
 import '../../widgets/common.dart';
@@ -27,6 +29,11 @@ class SettingsPage extends StatefulWidget {
     this.onCompactNavChanged,
     this.railPinned = true,
     this.onRailPinnedChanged,
+    this.bottomBarPinned = false,
+    this.onBottomBarPinnedChanged,
+    this.bottomBarPinnedListenable,
+    this.textScale = 1.0,
+    this.onTextScaleChanged,
   });
 
   final AppUser user;
@@ -40,6 +47,19 @@ class SettingsPage extends StatefulWidget {
   /// Whether desktop sidebars stay expanded instead of opening on hover.
   final bool railPinned;
   final ValueChanged<bool>? onRailPinnedChanged;
+
+  /// Phone-only: whether the bottom bar is pinned open while scrolling.
+  final bool bottomBarPinned;
+  final ValueChanged<bool>? onBottomBarPinnedChanged;
+
+  /// Live pin state, so this switch and the account-menu pin never disagree
+  /// even when Settings is pushed as its own route.
+  final ValueListenable<bool>? bottomBarPinnedListenable;
+
+  /// Text size chosen in Settings (1.0 = default); the root app applies it
+  /// around the navigator.
+  final double textScale;
+  final ValueChanged<double>? onTextScaleChanged;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -56,6 +76,8 @@ class _SettingsPageState extends State<SettingsPage> {
   /// [didUpdateWidget] keeps the page in sync when the shell does rebuild it.
   late ThemeMode _themeMode = widget.themeMode;
   late bool _compactNav = widget.compactNav;
+  late bool _bottomBarPinned = widget.bottomBarPinned;
+  late double _textScale = TextSizeOption.nearest(widget.textScale).scale;
 
   @override
   void initState() {
@@ -70,6 +92,12 @@ class _SettingsPageState extends State<SettingsPage> {
     if (oldWidget.compactNav != widget.compactNav) {
       _compactNav = widget.compactNav;
     }
+    if (oldWidget.bottomBarPinned != widget.bottomBarPinned) {
+      _bottomBarPinned = widget.bottomBarPinned;
+    }
+    if (oldWidget.textScale != widget.textScale) {
+      _textScale = TextSizeOption.nearest(widget.textScale).scale;
+    }
   }
 
   @override
@@ -82,11 +110,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
+  AppUser? _draft;
+  void _editNotifications(AppUser draft) => setState(() => _draft = draft);
   AppUser get _user => _repo.userById(widget.user.id) ?? widget.user;
 
   @override
   Widget build(BuildContext context) {
-    final user = _user;
+    final user = _draft ?? _user;
     return SingleChildScrollView(
       padding: context.pagePadding,
       child: Column(
@@ -123,7 +153,9 @@ class _SettingsPageState extends State<SettingsPage> {
             help:
                 'Light is the default. Dark pins the darker theme on this '
                 'session. The map follows the active theme too, with a '
-                'per-visit override from the map style button.',
+                'per-visit override from the map style button.\n\n'
+                'Text size applies throughout TABANG, in addition to your '
+                'device’s text size. You can change it here at any time.',
             children: [
               _themeOption(
                 context,
@@ -140,23 +172,57 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Always use the dark theme',
               ),
               const SizedBox(height: TabangSpace.md),
+              Text(
+                'Text size',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: context.textColor,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Choose a size for this device.',
+                style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              ),
+              const SizedBox(height: TabangSpace.sm),
+              RadioGroup<double>(
+                groupValue: _textScale,
+                onChanged: (value) {
+                  if (value != null) {
+                    _selectTextSize(TextSizeOption.nearest(value));
+                  }
+                },
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    children: [
+                      for (final option in TextSizeOption.values)
+                        _textSizeOption(context, option),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: TabangSpace.md),
               // The sidebar pin lives in the rail header; this switch only
               // decides how the rail looks. Turning slim rails on also unpins
               // the sidebar, so the two controls can never contradict each
               // other, and pinning the sidebar turns slim rails back off.
-              _switchRow(
-                context,
-                'Slim navigation rails',
-                'Hide the names under icons on the bottom bar, and keep the '
-                    'side rail at icon width. Pin the sidebar open with the '
-                    'pin in its header.',
-                _compactNav,
-                (value) {
-                  setState(() => _compactNav = value);
-                  widget.onCompactNavChanged?.call(value);
-                  if (value) widget.onRailPinnedChanged?.call(false);
-                },
-              ),
+              if (MediaQuery.sizeOf(context).width >=
+                  TabangBreakpoints.navigationRail)
+                _switchRow(
+                  context,
+                  'Slim navigation rails',
+                  'Show only sidebar icons. Use the pin in the sidebar to show labels again.',
+                  _compactNav,
+                  (value) {
+                    setState(() => _compactNav = value);
+                    widget.onCompactNavChanged?.call(value);
+                    if (value) widget.onRailPinnedChanged?.call(false);
+                  },
+                )
+              else if (widget.onBottomBarPinnedChanged != null)
+                _pinRow(context),
             ],
           ),
           const SizedBox(height: TabangSpace.lg),
@@ -167,29 +233,54 @@ class _SettingsPageState extends State<SettingsPage> {
             'What TABANG should summarise for you.',
             help:
                 'Choose which updates appear in your Home summary. Turning a '
-                'category off hides it immediately.',
+                'category off hides it after you save changes.',
             children: [
               _switchRow(
                 context,
                 'Blood request alerts',
                 'Show compatible requests and donor responses in my summary',
                 user.notifyRequests,
-                (v) => _repo.updateUser(user.copyWith(notifyRequests: v)),
+                (v) => _editNotifications(user.copyWith(notifyRequests: v)),
               ),
               _switchRow(
                 context,
                 'Chat messages',
                 'Show conversation updates in my summary',
                 user.notifyChat,
-                (v) => _repo.updateUser(user.copyWith(notifyChat: v)),
+                (v) => _editNotifications(user.copyWith(notifyChat: v)),
               ),
               _switchRow(
                 context,
                 'News and drives',
                 'Show upcoming blood drives and campaigns in my summary',
                 user.notifyNews,
-                (v) => _repo.updateUser(user.copyWith(notifyNews: v)),
+                (v) => _editNotifications(user.copyWith(notifyNews: v)),
               ),
+              if (_draft != null)
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: TabangSpace.md,
+                  runSpacing: TabangSpace.sm,
+                  children: [
+                    TextButton(
+                      onPressed: () => setState(() => _draft = null),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        _repo.updateUser(
+                          _user.copyWith(
+                            notifyChat: user.notifyChat,
+                            notifyNews: user.notifyNews,
+                            notifyRequests: user.notifyRequests,
+                          ),
+                        );
+                        setState(() => _draft = null);
+                      },
+                      child: const Text('Save changes'),
+                    ),
+                  ],
+                ),
             ],
           ),
           const SizedBox(height: TabangSpace.lg),
@@ -225,7 +316,7 @@ class _SettingsPageState extends State<SettingsPage> {
               'Simulated data build — not connected to live blood services.',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 12,
                 height: 1.7,
                 color: context.textMuted,
               ),
@@ -236,33 +327,33 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Future<void> _confirmSignOut(BuildContext context) {
-    return showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Sign out?'),
-        content: Text(
-          'You will need to sign in again to continue.',
-          style: TextStyle(
-            fontSize: 12.5,
-            height: 1.5,
-            color: context.textMuted,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _repo.signOut();
-            },
-            child: const Text('Sign out'),
-          ),
-        ],
-      ),
+  Future<void> _confirmSignOut(BuildContext context) async {
+    final confirmed = await confirmAction(
+      context,
+      title: 'Sign out?',
+      message: 'You will need to sign in again to continue.',
+      confirmLabel: 'Sign out',
+      destructive: true,
+    );
+    if (confirmed) _repo.signOut();
+  }
+
+  Widget _pinRow(BuildContext context) {
+    Widget row(bool pinned) => _switchRow(
+      context,
+      'Pin bottom bar',
+      'Keep the bottom bar visible instead of hiding it while you scroll.',
+      pinned,
+      (value) {
+        setState(() => _bottomBarPinned = value);
+        widget.onBottomBarPinnedChanged?.call(value);
+      },
+    );
+    final live = widget.bottomBarPinnedListenable;
+    if (live == null) return row(_bottomBarPinned);
+    return ValueListenableBuilder<bool>(
+      valueListenable: live,
+      builder: (context, pinned, _) => row(pinned),
     );
   }
 
@@ -287,7 +378,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     Text(
                       title,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                         color: context.textColor,
                       ),
@@ -295,10 +386,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(height: 3),
                     Text(
                       subtitle,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: context.textMuted,
-                      ),
+                      style: TextStyle(fontSize: 14, color: context.textMuted),
                     ),
                   ],
                 ),
@@ -323,14 +411,14 @@ class _SettingsPageState extends State<SettingsPage> {
             width: 124,
             child: Text(
               label,
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             ),
           ),
           Expanded(
             child: Text(
               value,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: context.textColor,
               ),
@@ -390,14 +478,14 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text(
                     title,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       color: context.textColor,
                     ),
                   ),
                   Text(
                     subtitle,
-                    style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                    style: TextStyle(fontSize: 12.5, color: context.textMuted),
                   ),
                 ],
               ),
@@ -412,6 +500,56 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Radio<ThemeMode>(value: mode),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  void _selectTextSize(TextSizeOption option) {
+    setState(() => _textScale = option.scale);
+    widget.onTextScaleChanged?.call(option.scale);
+  }
+
+  /// One text-size choice with an "Aa" sample drawn at that size.
+  Widget _textSizeOption(BuildContext context, TextSizeOption option) {
+    final selected = _textScale == option.scale;
+    final accent = context.isDark
+        ? TabangColors.brandOnDark
+        : TabangColors.crimson;
+    return RadioListTile<double>(
+      key: ValueKey('textSizeOption-${option.name}'),
+      value: option.scale,
+      selected: selected,
+      controlAffinity: ListTileControlAffinity.trailing,
+      contentPadding: const EdgeInsets.symmetric(horizontal: TabangSpace.sm),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(TabangRadius.sm),
+      ),
+      selectedTileColor: accent.withValues(alpha: 0.08),
+      title: Text(
+        '${option.label} · ${option.percentLabel}',
+        style: TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          color: context.textColor,
+        ),
+      ),
+      subtitle: Text(
+        option.description,
+        style: TextStyle(fontSize: 12.5, color: context.textMuted),
+      ),
+      secondary: ExcludeSemantics(
+        child: Text(
+          'Aa',
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            fontSize:
+                MediaQuery.textScalerOf(context).scale(13) *
+                option.scale /
+                _textScale,
+            fontWeight: FontWeight.w800,
+            color: selected ? accent : context.textMuted,
+          ),
         ),
       ),
     );
@@ -440,14 +578,14 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text(
                     title,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       color: context.textColor,
                     ),
                   ),
                   Text(
                     subtitle,
-                    style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                    style: TextStyle(fontSize: 12.5, color: context.textMuted),
                   ),
                 ],
               ),

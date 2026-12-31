@@ -6,9 +6,12 @@ import '../../core/repository.dart';
 import '../../theme.dart';
 import '../../widgets/layout.dart';
 import '../../widgets/blood_request_dialog.dart';
+import '../../widgets/blood_type_stock_strip.dart';
+import '../../widgets/card_actions.dart';
 import '../../widgets/common.dart';
 import '../../widgets/filter_bar.dart';
 import '../../widgets/illustrations.dart';
+import '../../widgets/tabang_checklist.dart';
 import '../../widgets/tabang_dropdown.dart';
 
 /// Blood bank inventory, reservations and the blood-request flow.
@@ -30,11 +33,19 @@ class BloodBankPage extends StatefulWidget {
     super.key,
     required this.user,
     this.onOpenMap,
+    this.onOpenChapterMap,
     this.onOpenRequests,
   });
 
   final AppUser user;
+
+  /// Jumps to the Community map. Used by "Find donors".
   final VoidCallback? onOpenMap;
+
+  /// Jumps to the Community map with the Philippine Red Cross chapter
+  /// highlighted on the Facilities tab. Falls back to [onOpenMap] when the
+  /// page is embedded without the chapter hand-off.
+  final VoidCallback? onOpenChapterMap;
   final VoidCallback? onOpenRequests;
 
   @override
@@ -45,10 +56,13 @@ class _BloodBankPageState extends State<BloodBankPage> {
   final TabangRepository _repo = TabangRepository.instance;
   final TextEditingController _searchController = TextEditingController();
 
-  BloodType? _unitType;
-  BloodType? _recipientType;
-  BloodComponent? _component;
-  UnitStatus? _status;
+  // Filter state is a set per facet: an empty set means "no filter", one tick
+  // narrows to that slice, and several ticks show their union. This mirrors
+  // the staff Inventory checklists so both surfaces read the same way.
+  Set<BloodType> _unitType = {};
+  Set<BloodType> _recipientType = {};
+  Set<BloodComponent> _component = {};
+  Set<UnitStatus> _status = {};
   String _query = '';
   final Set<String> _selected = {};
 
@@ -84,10 +98,10 @@ class _BloodBankPageState extends State<BloodBankPage> {
   bool _matchesUnit(
     BloodUnit unit, {
     required DateTime now,
-    BloodType? unitType,
-    BloodType? recipientType,
-    BloodComponent? component,
-    UnitStatus? status,
+    Set<BloodType> unitType = const {},
+    Set<BloodType> recipientType = const {},
+    Set<BloodComponent> component = const {},
+    Set<UnitStatus> status = const {},
   }) {
     if (_query.isNotEmpty) {
       final q = _query.toLowerCase();
@@ -97,27 +111,37 @@ class _BloodBankPageState extends State<BloodBankPage> {
           unit.storageBay.toLowerCase().contains(q);
       if (!matches) return false;
     }
-    if (unitType != null && unit.bloodType != unitType) return false;
-    if (component != null && unit.component != component) return false;
-    if (status != null && unit.effectiveStatus(now) != status) return false;
-    if (recipientType != null &&
-        !Compatibility.canDonateComponentTo(
-          unit.bloodType,
-          recipientType,
-          unit.component,
+    if (unitType.isNotEmpty && !unitType.contains(unit.bloodType)) {
+      return false;
+    }
+    if (component.isNotEmpty && !component.contains(unit.component)) {
+      return false;
+    }
+    if (status.isNotEmpty && !status.contains(unit.effectiveStatus(now))) {
+      return false;
+    }
+    // A recipient tick is satisfied by any compatible unit, so ticking two
+    // recipient types shows what could be transfused into either patient.
+    if (recipientType.isNotEmpty &&
+        !recipientType.any(
+          (recipient) => Compatibility.canDonateComponentTo(
+            unit.bloodType,
+            recipient,
+            unit.component,
+          ),
         )) {
       return false;
     }
     return true;
   }
 
-  /// Faceted count: the candidate replaces this dropdown's own filter while
+  /// Faceted count: the candidate replaces this checklist's own filter while
   /// the other filters and the search term stay applied.
   int _unitCount({
-    BloodType? unitType,
-    BloodType? recipientType,
-    BloodComponent? component,
-    UnitStatus? status,
+    Set<BloodType> unitType = const {},
+    Set<BloodType> recipientType = const {},
+    Set<BloodComponent> component = const {},
+    Set<UnitStatus> status = const {},
   }) {
     final now = DateTime.now();
     return _repo.units
@@ -166,15 +190,30 @@ class _BloodBankPageState extends State<BloodBankPage> {
             subtitle:
                 'Stock at the Davao del Sur chapter, unit holds and '
                 'booked request slots.',
+            inlineActions: true,
             actions: [
               if (_canRequest)
-                FilledButton.icon(
-                  onPressed: () => showBloodRequestDialog(context, widget.user),
-                  // `sos_outlined` renders the letters "SOS" and read as a
-                  // typo next to the label; the drop glyph makes the action
-                  // unambiguous.
-                  icon: const Icon(Icons.bloodtype_outlined, size: 17),
-                  label: const Text('Request blood'),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * 0.49,
+                  ),
+                  child: FilledButton.icon(
+                    style: context.isPhone
+                        ? FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                          )
+                        : null,
+                    onPressed: () =>
+                        showBloodRequestDialog(context, widget.user),
+                    icon: const Icon(Icons.bloodtype_outlined, size: 17),
+                    label: const Text(
+                      'Request blood',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -196,8 +235,8 @@ class _BloodBankPageState extends State<BloodBankPage> {
           SectionLabel(
             'Inventory units',
             trailing: Text(
-              '${units.length} of ${_repo.units.length}',
-              style: TextStyle(fontSize: 12, color: context.textMuted),
+              '${units.length} of ${_repo.units.length} unit records',
+              style: TextStyle(fontSize: 13, color: context.textMuted),
             ),
           ),
           if (_selected.isNotEmpty) ...[
@@ -212,24 +251,74 @@ class _BloodBankPageState extends State<BloodBankPage> {
             )
           else
             _buildUnitList(context, units),
-          const SizedBox(height: TabangSpace.sm),
-          Row(
-            children: [
-              Icon(Icons.info_outline, size: 13, color: context.textMuted),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  'Holds expire with the unit and are confirmed by chapter '
-                  'staff after cross-matching. Selecting a unit never bypasses '
-                  'clinical screening.',
+          const SizedBox(height: TabangSpace.md),
+          _buildHoldNote(context),
+        ],
+      ),
+    );
+  }
+
+  /// Plain-language explanation of what a unit hold does, in a quiet info
+  /// note instead of the old dense footnote ("holds expire with the unit…").
+  ///
+  /// Laid out like the other info notices in the app: a tinted icon disc
+  /// beside a bold title and a short paragraph, with real padding and a gap
+  /// between title and body. The previous version jammed the title against
+  /// the paragraph inside 10 px of padding, which read as one crowded block.
+  Widget _buildHoldNote(BuildContext context) {
+    final dark = context.isDark;
+    final accent = dark ? TabangColors.infoOnDark : TabangColors.info;
+    return Container(
+      key: const ValueKey('bloodBankHoldNote'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(TabangSpace.lg),
+      decoration: BoxDecoration(
+        color: context.infoBg.withValues(alpha: dark ? 0.7 : 0.85),
+        borderRadius: BorderRadius.circular(TabangRadius.md),
+        border: Border.all(color: accent.withValues(alpha: dark ? 0.4 : 0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: dark ? 0.2 : 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.info_outline_rounded, size: 19, color: accent),
+          ),
+          const SizedBox(width: TabangSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'How holds work',
                   style: TextStyle(
-                    fontSize: 12,
-                    height: 1.45,
-                    color: context.textMuted,
+                    fontSize: 13,
+                    height: 1.3,
+                    fontWeight: FontWeight.w800,
+                    color: context.textColor,
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 6),
+                Text(
+                  'Selecting a unit does not order blood. Chapter staff '
+                  'review your request, then hold a matching bag for you. '
+                  'They still cross-match the unit and complete screening '
+                  'before release. A hold ends when the unit expires.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.5,
+                    fontWeight: FontWeight.w500,
+                    color: context.textColor,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -245,92 +334,111 @@ class _BloodBankPageState extends State<BloodBankPage> {
   /// information four times. Shortage data still belongs here (and only here),
   /// but it now reads as one line of operational status with an action.
   Widget _buildShortageBanner(BuildContext context, List<BloodType> types) {
+    final dark = context.isDark;
     final labels = types.map((t) => t.label).join(', ');
-    final message = Text.rich(
-      TextSpan(
-        children: [
-          const TextSpan(
-            text: 'No usable units · ',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          TextSpan(
-            text:
-                '$labels ${types.length == 1 ? 'has' : 'have'} no units '
-                'available in any component. Eligible donors are prioritised '
-                'for emergency release.',
-          ),
-        ],
-      ),
-      style: TextStyle(fontSize: 12.5, height: 1.45, color: context.textColor),
-    );
-
+    final accent = dark ? TabangColors.warningOnDark : TabangColors.warning;
+    final ink = dark ? const Color(0xFFFFE2A8) : const Color(0xFF5C3D00);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(
-        TabangSpace.md,
-        TabangSpace.sm,
-        TabangSpace.sm,
-        TabangSpace.sm,
-      ),
+      padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
       decoration: BoxDecoration(
         color: context.warningBg,
         borderRadius: BorderRadius.circular(TabangRadius.sm),
-        border: Border.all(color: TabangColors.warning.withValues(alpha: 0.38)),
+        border: Border.all(color: accent.withValues(alpha: dark ? 0.5 : 0.45)),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final icon = Icon(
-            Icons.info_outline,
-            size: 18,
-            color: context.isDark
-                ? const Color(0xFFFFD27A)
-                : TabangColors.warning,
-          );
-          final action = TextButton.icon(
-            onPressed: widget.onOpenMap,
-            icon: const Icon(Icons.map_outlined, size: 16),
-            label: const Text('Find donors'),
-          );
-          if (constraints.maxWidth < 560) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: dark ? 0.2 : 0.16),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.warning_amber_rounded, size: 17, color: accent),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1),
-                      child: icon,
-                    ),
-                    const SizedBox(width: TabangSpace.sm),
-                    Expanded(child: message),
-                  ],
+                Text(
+                  'Out of stock:',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: ink,
+                  ),
                 ),
-                Align(alignment: Alignment.centerRight, child: action),
+                Text(
+                  labels,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: ink,
+                  ),
+                ),
               ],
-            );
-          }
-          return Row(
-            children: [
-              icon,
-              const SizedBox(width: TabangSpace.sm),
-              Expanded(child: message),
-              const SizedBox(width: TabangSpace.sm),
-              action,
-            ],
-          );
-        },
+            ),
+          ),
+          const SizedBox(width: 4),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: ink,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              textStyle: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            onPressed: widget.onOpenMap,
+            icon: const Icon(Icons.map_outlined, size: 17),
+            label: const Text('Find donors'),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildChapterBanner(BuildContext context) {
+    final open = _isOpenNow;
+    final phone = context.isPhone;
+    final detail = TextStyle(
+      fontSize: 13,
+      height: 1.4,
+      color: context.textMuted,
+    );
+    final chart = OutlinedButton.icon(
+      onPressed: () => _showCompatibilitySheet(context),
+      icon: const Icon(Icons.compare_arrows, size: 17),
+      label: const Text('Compatibility chart', textAlign: TextAlign.center),
+    );
+    // Every community role can jump from the chapter card to the map, where
+    // the PRC Davao del Sur Chapter pin shows its exact Digos City location.
+    final openChapterMap = widget.onOpenChapterMap ?? widget.onOpenMap;
+    final map = openChapterMap == null
+        ? null
+        : OutlinedButton.icon(
+            key: const ValueKey('chapterMapView'),
+            onPressed: openChapterMap,
+            icon: const Icon(Icons.map_outlined, size: 17),
+            label: const Text('Map view'),
+          );
+    Widget info(IconData icon, Widget content) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: context.textMuted),
+        const SizedBox(width: TabangSpace.sm),
+        Expanded(child: content),
+      ],
+    );
     return SurfaceCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 padding: const EdgeInsets.all(TabangSpace.sm),
@@ -350,60 +458,61 @@ class _BloodBankPageState extends State<BloodBankPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Philippine Red Cross — Davao del Sur Chapter',
+                      'Philippine Red Cross',
                       style: TextStyle(
                         fontSize: 15,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
                         color: context.textColor,
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'Quezon Avenue, Davao–Cotabato Rd, Digos City',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: context.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Weekdays 8:00 AM – 8:00 PM · Weekends 8:00 AM – 5:00 PM',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: context.textMuted,
-                      ),
-                    ),
+                    Text('Davao del Sur Chapter', style: detail),
                   ],
                 ),
               ),
+              const SizedBox(width: TabangSpace.sm),
               StatusPill(
-                _isOpenNow ? 'OPEN NOW' : 'CLOSED NOW',
-                tone: _isOpenNow ? Tone.success : Tone.danger,
+                open ? 'OPEN NOW' : 'CLOSED NOW',
+                tone: open ? Tone.success : Tone.danger,
                 icon: Icons.circle,
                 dense: true,
               ),
             ],
           ),
-          const SizedBox(height: TabangSpace.lg),
-          Wrap(
-            spacing: TabangSpace.sm,
-            runSpacing: TabangSpace.sm,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => _showCompatibilitySheet(context),
-                icon: const Icon(Icons.compare_arrows, size: 16),
-                label: const Text('Compatibility chart'),
-              ),
-              // Booking lives once, in the page header. Repeating it here made
-              // the chapter card look like a second toolbar.
-              if (widget.user.role == UserRole.donor)
-                OutlinedButton.icon(
-                  onPressed: widget.onOpenMap,
-                  icon: const Icon(Icons.place_outlined, size: 16),
-                  label: const Text('View drives on map'),
-                ),
-            ],
+          const SizedBox(height: TabangSpace.md),
+          info(
+            Icons.location_on_outlined,
+            Text('Quezon Avenue, Davao–Cotabato Rd, Digos City', style: detail),
           ),
+          const SizedBox(height: TabangSpace.sm),
+          info(
+            Icons.schedule_outlined,
+            Wrap(
+              spacing: TabangSpace.lg,
+              runSpacing: 2,
+              children: [
+                Text('Weekdays  8:00 AM – 8:00 PM', style: detail),
+                Text('Weekends  8:00 AM – 5:00 PM', style: detail),
+              ],
+            ),
+          ),
+          const SizedBox(height: TabangSpace.lg),
+          if (phone)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                chart,
+                if (map != null) ...[
+                  const SizedBox(height: TabangSpace.sm),
+                  map,
+                ],
+              ],
+            )
+          else
+            Wrap(
+              spacing: TabangSpace.md,
+              runSpacing: TabangSpace.md,
+              children: [chart, ?map],
+            ),
         ],
       ),
     );
@@ -447,7 +556,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                         Text(
                           '${unit.product} · ${unit.barcode}',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             fontWeight: FontWeight.w700,
                             fontFamily: 'monospace',
                             color: context.textColor,
@@ -457,7 +566,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                         Text(
                           '${unit.storageBay} · ${unit.timeLeft(DateTime.now())} left',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: context.textMuted,
                           ),
                         ),
@@ -474,7 +583,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                     },
                     child: const Text(
                       'Release',
-                      style: TextStyle(fontSize: 10.5),
+                      style: TextStyle(fontSize: 11.5),
                     ),
                   ),
                 ],
@@ -488,144 +597,44 @@ class _BloodBankPageState extends State<BloodBankPage> {
   // ------------------------------------------------------------ stock summary
 
   Widget _buildStockSummary(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final available = _repo.availableUnits;
-        final maxCount = BloodType.values
-            .map((type) => available.where((u) => u.bloodType == type).length)
-            .fold(1, (a, b) => a > b ? a : b);
-        // Tiles get narrower on phones; four fixed columns squeezed the count
-        // labels to one character per line.
-        final columns = constraints.maxWidth < 420
-            ? 2
-            : constraints.maxWidth < 720
-            ? 3
-            : constraints.maxWidth < 1100
-            ? 4
-            : 8;
-        return Wrap(
-          spacing: TabangSpace.md,
-          runSpacing: TabangSpace.md,
-          children: BloodType.values.map((type) {
-            final count = available.where((u) => u.bloodType == type).length;
-            final tone = count == 0
-                ? Tone.danger
-                : count <= 1
-                ? Tone.warning
-                : Tone.success;
-            final selected = _unitType == type;
-            return SizedBox(
-              width:
-                  (constraints.maxWidth - TabangSpace.md * (columns - 1)) /
-                  columns,
-              child: SurfaceCard(
-                padding: EdgeInsets.zero,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(TabangRadius.md),
-                  onTap: () =>
-                      setState(() => _unitType = selected ? null : type),
-                  child: Container(
-                    padding: const EdgeInsets.all(TabangSpace.md),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(TabangRadius.md),
-                      border: Border.all(
-                        color: selected
-                            ? TabangColors.crimson
-                            : Colors.transparent,
-                        width: selected ? 1.4 : 1,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            BloodTypeChip(type, size: 30),
-                            const SizedBox(width: TabangSpace.sm),
-                            Expanded(
-                              child: Text(
-                                '$count unit${count == 1 ? '' : 's'}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: context.textColor,
-                                ),
-                              ),
-                            ),
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: tone == Tone.success
-                                    ? TabangColors.success
-                                    : tone == Tone.warning
-                                    ? TabangColors.warning
-                                    : TabangColors.danger,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          count == 0
-                              ? 'Out of stock'
-                              : count <= 1
-                              ? 'Low stock'
-                              : 'Available',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: context.textMuted,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            TabangRadius.pill,
-                          ),
-                          child: LinearProgressIndicator(
-                            minHeight: 4,
-                            value: maxCount == 0 ? 0 : count / maxCount,
-                            color: tone == Tone.success
-                                ? TabangColors.success
-                                : tone == Tone.warning
-                                ? TabangColors.warning
-                                : TabangColors.danger,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
-        );
+    final usable = _repo.availableUnits.length;
+    final records = _repo.units.length;
+    return BloodTypeStockStrip(
+      key: const ValueKey('bloodBankStockSummary'),
+      title: 'Usable units by blood type',
+      subtitle:
+          '$usable usable of $records unit records · same count as staff '
+          'Inventory and the Donor register.',
+      counts: {
+        for (final type in BloodType.values) type: _repo.unitsOfType(type),
       },
+      selected: _unitType.length == 1 ? _unitType.first : null,
+      onSelect: (type) =>
+          setState(() => _unitType = type == null ? {} : {type}),
+      cardKeyPrefix: 'bloodBankUnitCard',
     );
   }
 
   Widget _buildFilters(BuildContext context) {
     final hasFilters =
-        _unitType != null ||
-        _recipientType != null ||
-        _component != null ||
-        _status != null;
+        _unitType.isNotEmpty ||
+        _recipientType.isNotEmpty ||
+        _component.isNotEmpty ||
+        _status.isNotEmpty;
     return TabangFilterBar(
       search: TextField(
         controller: _searchController,
         onChanged: (v) => setState(() => _query = v),
-        style: const TextStyle(fontSize: 12.5),
+        style: const TextStyle(fontSize: 13.5),
         decoration: InputDecoration(
-          hintText: 'Barcode, product, storage',
+          hintText: 'Barcode, product, blood type or storage bay',
           isDense: true,
           prefixIcon: const Icon(Icons.search, size: 17),
           suffixIcon: _query.isEmpty
               ? null
               : IconButton(
-                  icon: const Icon(Icons.close, size: 15),
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.close, size: 16),
                   onPressed: () {
                     _searchController.clear();
                     setState(() => _query = '');
@@ -639,143 +648,125 @@ class _BloodBankPageState extends State<BloodBankPage> {
           const HelpTip(
             title: 'Blood bank filters',
             message:
-                'Blood type filters the unit on the shelf. Recipient type '
-                'filters what can be transfused into a patient, so it uses the '
-                'compatibility rules rather than an exact type match.\n\n'
-                'Component narrows the product (whole blood, red cells, '
-                'platelets or plasma). Status shows whether a bag is available, '
-                'reserved, quarantined or expired.\n\n'
-                'Counts beside each option show how many units remain under the '
-                'other active filters.',
+                'You can choose several options in a filter. For example, '
+                'select A+ and O+ to see units of either type.\n\n'
+                'Blood type shows units of the selected type. Recipient type '
+                'shows units compatible with the patient.\n\n'
+                'Use Component to choose a blood product. Status shows whether '
+                'a unit is available, reserved, quarantined or expired.\n\n'
+                'The number beside each option shows how many units match '
+                'your other filters.',
           ),
           if (hasFilters) ...[
             const SizedBox(width: 2),
             TextButton.icon(
+              key: const ValueKey('bloodBankClearFilters'),
               onPressed: () => setState(() {
-                _unitType = null;
-                _recipientType = null;
-                _component = null;
-                _status = null;
+                _unitType = {};
+                _recipientType = {};
+                _component = {};
+                _status = {};
               }),
-              icon: const Icon(Icons.filter_alt_off, size: 15),
-              label: const Text('Clear'),
+              icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+              label: const Text('Clear filters'),
             ),
           ],
         ],
       ),
       filters: [
-        _dropdown<BloodType?>(
-          context,
+        TabangChecklist<BloodType>(
           label: 'Blood type',
-          value: _unitType,
-          items: [
-            const DropdownMenuItem<BloodType?>(
-              value: null,
-              child: Text('All types'),
-            ),
-            ...BloodType.values.map(
-              (t) =>
-                  DropdownMenuItem<BloodType?>(value: t, child: Text(t.label)),
-            ),
+          title: 'Show by blood type',
+          allLabel: 'All types',
+          options: [
+            for (final t in BloodType.values)
+              TabangChecklistOption(value: t, label: t.label),
           ],
+          selected: _unitType,
           onChanged: (v) => setState(() => _unitType = v),
           countFor: (value) => _unitCount(
-            unitType: value,
+            unitType: {value},
+            recipientType: _recipientType,
+            component: _component,
+            status: _status,
+          ),
+          resultCount: _unitCount(
+            unitType: _unitType,
             recipientType: _recipientType,
             component: _component,
             status: _status,
           ),
         ),
-        _dropdown<BloodType?>(
-          context,
+        TabangChecklist<BloodType>(
           label: 'Recipient type',
-          value: _recipientType,
-          items: [
-            const DropdownMenuItem<BloodType?>(
-              value: null,
-              child: Text('Any recipient'),
-            ),
-            ...BloodType.values.map(
-              (t) => DropdownMenuItem<BloodType?>(
-                value: t,
-                child: Text('Recipient ${t.label}'),
-              ),
-            ),
+          title: 'Show by recipient type',
+          allLabel: 'Any recipient',
+          options: [
+            for (final t in BloodType.values)
+              TabangChecklistOption(value: t, label: 'Recipient ${t.label}'),
           ],
+          selected: _recipientType,
           onChanged: (v) => setState(() => _recipientType = v),
           countFor: (value) => _unitCount(
             unitType: _unitType,
-            recipientType: value,
+            recipientType: {value},
+            component: _component,
+            status: _status,
+          ),
+          resultCount: _unitCount(
+            unitType: _unitType,
+            recipientType: _recipientType,
             component: _component,
             status: _status,
           ),
         ),
-        _dropdown<BloodComponent?>(
-          context,
+        TabangChecklist<BloodComponent>(
           label: 'Component',
-          value: _component,
-          items: [
-            const DropdownMenuItem<BloodComponent?>(
-              value: null,
-              child: Text('All components'),
-            ),
-            ...BloodComponent.values.map(
-              (c) => DropdownMenuItem<BloodComponent?>(
-                value: c,
-                child: Text(c.label),
-              ),
-            ),
+          title: 'Show by component',
+          allLabel: 'All components',
+          options: [
+            for (final c in BloodComponent.values)
+              TabangChecklistOption(value: c, label: c.label),
           ],
+          selected: _component,
           onChanged: (v) => setState(() => _component = v),
           countFor: (value) => _unitCount(
             unitType: _unitType,
             recipientType: _recipientType,
-            component: value,
+            component: {value},
+            status: _status,
+          ),
+          resultCount: _unitCount(
+            unitType: _unitType,
+            recipientType: _recipientType,
+            component: _component,
             status: _status,
           ),
         ),
-        _dropdown<UnitStatus?>(
-          context,
+        TabangChecklist<UnitStatus>(
           label: 'Status',
-          value: _status,
-          items: [
-            const DropdownMenuItem<UnitStatus?>(
-              value: null,
-              child: Text('All statuses'),
-            ),
-            ...UnitStatus.values.map(
-              (s) =>
-                  DropdownMenuItem<UnitStatus?>(value: s, child: Text(s.label)),
-            ),
+          title: 'Show by unit status',
+          allLabel: 'All statuses',
+          options: [
+            for (final s in UnitStatus.values)
+              TabangChecklistOption(value: s, label: s.label),
           ],
+          selected: _status,
           onChanged: (v) => setState(() => _status = v),
           countFor: (value) => _unitCount(
             unitType: _unitType,
             recipientType: _recipientType,
             component: _component,
-            status: value,
+            status: {value},
+          ),
+          resultCount: _unitCount(
+            unitType: _unitType,
+            recipientType: _recipientType,
+            component: _component,
+            status: _status,
           ),
         ),
       ],
-    );
-  }
-
-  Widget _dropdown<T>(
-    BuildContext context, {
-    required String label,
-    required T value,
-    required List<DropdownMenuItem<T>> items,
-    required ValueChanged<T?> onChanged,
-    int? Function(T? value)? countFor,
-  }) {
-    return TabangDropdown<T>(
-      initialValue: value,
-      isExpanded: true,
-      decoration: InputDecoration(labelText: label, isDense: true),
-      style: TextStyle(fontSize: 12.5, color: context.textColor),
-      items: items,
-      onChanged: onChanged,
-      countFor: countFor,
     );
   }
 
@@ -802,7 +793,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
             children: [
               const Icon(
                 Icons.check_circle_outline,
-                size: 16,
+                size: 17,
                 color: TabangColors.crimson,
               ),
               const SizedBox(width: 6),
@@ -810,7 +801,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                 '${_selected.length} unit'
                 '${_selected.length == 1 ? '' : 's'} selected',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w600,
                   color: context.textColor,
                 ),
@@ -819,7 +810,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
           );
           final clearButton = TextButton(
             onPressed: () => setState(_selected.clear),
-            child: const Text('Clear', style: TextStyle(fontSize: 11)),
+            child: const Text('Clear', style: TextStyle(fontSize: 12)),
           );
           final reserveButton = FilledButton.icon(
             onPressed: _requestSelected,
@@ -827,10 +818,10 @@ class _BloodBankPageState extends State<BloodBankPage> {
               minimumSize: const Size(0, 36),
               padding: const EdgeInsets.symmetric(horizontal: TabangSpace.md),
             ),
-            icon: const Icon(Icons.assignment_outlined, size: 15),
+            icon: const Icon(Icons.assignment_outlined, size: 16),
             label: const Text(
               'Request this unit',
-              style: TextStyle(fontSize: 11.5),
+              style: TextStyle(fontSize: 12.5),
             ),
           );
           if (compact) {
@@ -995,7 +986,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                       Text(
                         'UNIT ID',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.7,
                           color: context.textMuted,
@@ -1048,7 +1039,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                 Text(
                   'Safety & compliance',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: context.textColor,
                   ),
@@ -1059,7 +1050,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                   '• Cross-match testing required before transfusion\n'
                   '• A hold does not reserve a specific transfusion slot',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     height: 1.6,
                     color: context.textMuted,
                   ),
@@ -1068,6 +1059,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
             ),
           ),
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
@@ -1083,7 +1075,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                 );
                 _showSnack('Hold released for ${unit.barcode}.');
               },
-              icon: const Icon(Icons.lock_open_outlined, size: 16),
+              icon: const Icon(Icons.lock_open_outlined, size: 17),
               label: const Text('Release hold'),
             )
           else if (effective == UnitStatus.available && unit.isUsableAt(now))
@@ -1092,7 +1084,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                 Navigator.pop(dialogContext);
                 _reserveOne(unit);
               },
-              icon: const Icon(Icons.assignment_outlined, size: 16),
+              icon: const Icon(Icons.assignment_outlined, size: 17),
               label: const Text('Request this unit'),
             ),
         ],
@@ -1110,14 +1102,14 @@ class _BloodBankPageState extends State<BloodBankPage> {
             width: 96,
             child: Text(
               label,
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             ),
           ),
           Expanded(
             child: Text(
               value,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: context.textColor,
               ),
@@ -1131,7 +1123,9 @@ class _BloodBankPageState extends State<BloodBankPage> {
   // ------------------------------------------------------ compatibility sheet
 
   void _showCompatibilitySheet(BuildContext context) {
-    var component = _component ?? BloodComponent.packedRbc;
+    var component = _component.length == 1
+        ? _component.first
+        : BloodComponent.packedRbc;
     showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -1167,13 +1161,13 @@ class _BloodBankPageState extends State<BloodBankPage> {
                         : component == BloodComponent.platelets
                         ? 'Platelets use the ABO/Rh red-cell baseline in '
                               'this prototype. ABO-identical units are '
-                              'preferred clinically; HLA and antigen-negative '
+                              'preferred clinically. HLA and antigen-negative '
                               'selection are out of scope.'
                         : 'A recipient can safely receive red cells from '
                               'any donor type listed against them. O- is the '
-                              'universal red-cell donor; AB+ is the universal '
+                              'universal red-cell donor. AB+ is the universal '
                               'recipient.',
-                    style: TextStyle(fontSize: 12, color: context.textMuted),
+                    style: TextStyle(fontSize: 13, color: context.textMuted),
                   ),
                   const SizedBox(height: TabangSpace.lg),
                   // Column captions: the left arrow alone read as "this
@@ -1185,7 +1179,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                       Text(
                         'Recipient',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.4,
                           color: context.textMuted,
@@ -1195,7 +1189,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                       Text(
                         'Can receive from',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.4,
                           color: context.textMuted,
@@ -1221,7 +1215,7 @@ class _BloodBankPageState extends State<BloodBankPage> {
                                 '${recipient.label}',
                             child: Icon(
                               Icons.arrow_back,
-                              size: 13,
+                              size: 14,
                               color: context.textMuted,
                             ),
                           ),
@@ -1390,7 +1384,7 @@ class _UnitCardState extends State<_UnitCard> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 13,
                                 color: context.textMuted,
                               ),
                             ),
@@ -1410,7 +1404,7 @@ class _UnitCardState extends State<_UnitCard> {
                     children: [
                       Icon(
                         Icons.schedule,
-                        size: 14,
+                        size: 15,
                         color: expiringSoon
                             ? TabangColors.danger
                             : context.textMuted,
@@ -1419,7 +1413,7 @@ class _UnitCardState extends State<_UnitCard> {
                       Text(
                         unit.timeLeft(now),
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: expiringSoon
                               ? FontWeight.w700
                               : FontWeight.w600,
@@ -1455,7 +1449,7 @@ class _UnitCardState extends State<_UnitCard> {
                         : context.border,
                   ),
                   const SizedBox(height: 6),
-                  Row(
+                  SpacedCardActions(
                     children: [
                       InkWell(
                         borderRadius: BorderRadius.circular(TabangRadius.xs),
@@ -1482,7 +1476,7 @@ class _UnitCardState extends State<_UnitCard> {
                               Text(
                                 'Select',
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w600,
                                   color: selectable
                                       ? context.textColor
@@ -1493,7 +1487,6 @@ class _UnitCardState extends State<_UnitCard> {
                           ),
                         ),
                       ),
-                      const Spacer(),
                       _buildAction(
                         context,
                         effective: effective,
@@ -1525,7 +1518,7 @@ class _UnitCardState extends State<_UnitCard> {
           minimumSize: const Size(0, 32),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
-        child: const Text('Cancel hold', style: TextStyle(fontSize: 12.5)),
+        child: const Text('Cancel hold', style: TextStyle(fontSize: 13.5)),
       );
     }
     if (held) {
@@ -1534,7 +1527,7 @@ class _UnitCardState extends State<_UnitCard> {
         child: Text(
           'On hold',
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: 13.5,
             fontWeight: FontWeight.w600,
             color: context.textMuted,
           ),
@@ -1549,12 +1542,12 @@ class _UnitCardState extends State<_UnitCard> {
           minimumSize: const Size(0, 32),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
-        child: const Text('Reserve', style: TextStyle(fontSize: 12.5)),
+        child: const Text('Reserve', style: TextStyle(fontSize: 13.5)),
       );
     }
     return Text(
       'Unavailable',
-      style: TextStyle(fontSize: 12.5, color: context.textMuted),
+      style: TextStyle(fontSize: 13.5, color: context.textMuted),
     );
   }
 }

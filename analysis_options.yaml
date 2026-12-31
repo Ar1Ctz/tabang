@@ -18,6 +18,7 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    - _wbackend_ref/**
 
 linter:
   # The lint rules applied to this project can be customized in the

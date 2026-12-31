@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/eligibility.dart';
 import '../core/models.dart';
+import '../core/numeric_input.dart';
 import '../core/repository.dart';
 import '../theme.dart';
 import 'common.dart';
@@ -18,10 +19,59 @@ Future<bool> showDonorRegistrationDialog(
   BuildContext context,
   AppUser user,
 ) async {
+  // Registration is only for people who are not donors yet. A verified donor
+  // who reaches this dialog (for example from an old shortcut or a stale
+  // screen) is told so instead of being shown a second registration form.
+  final latest = TabangRepository.instance.userById(user.id) ?? user;
+  if (latest.isDonor && latest.bloodCardVerified) {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Container(
+          width: 52,
+          height: 52,
+          alignment: Alignment.center,
+          decoration: const BoxDecoration(
+            color: TabangColors.successSoft,
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.verified_user_outlined,
+            size: 26,
+            color: TabangColors.success,
+          ),
+        ),
+        title: const Text(
+          'You are already a registered donor',
+          textAlign: TextAlign.center,
+        ),
+        content: Text(
+          '${latest.alias.isEmpty ? latest.fullName : latest.alias} already '
+          'has a verified donor record with the PRC — Davao del Sur Chapter. '
+          'There is no need to register again. Open Donor hub to update your '
+          'availability or see when you can donate next.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 14,
+            height: 1.55,
+            color: dialogContext.textMuted,
+          ),
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Got it'),
+          ),
+        ],
+      ),
+    );
+    return false;
+  }
   final result = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (dialogContext) => _DonorRegistrationDialog(user: user),
+    builder: (dialogContext) => _DonorRegistrationDialog(user: latest),
   );
   return result ?? false;
 }
@@ -287,6 +337,7 @@ class _DonorRegistrationDialogState extends State<_DonorRegistrationDialog> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
+                inputFormatters: [weightKgFormatter],
                 decoration: const InputDecoration(
                   labelText: 'Weight in kilograms',
                   helperText: 'Donors must weigh at least 50 kg',
@@ -392,6 +443,7 @@ class _DonorRegistrationDialogState extends State<_DonorRegistrationDialog> {
           ),
         ),
       ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
         TextButton(
           onPressed: _submitting

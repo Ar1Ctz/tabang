@@ -23,7 +23,35 @@
        the barangay geometry, labels and pins are drawn locally on a Flutter
        canvas, so the city still renders offline. -->
 </head>
-<body>
+<body style="margin:0;background:#fffbfb">
+  <div id="start" role="status" aria-label="Loading TABANG">
+    <img width="76" height="76" alt="" src="icons/Icon-192.png">
+  </div>
+  <style>
+    /* Match the Flutter session loader. The app starts in light mode. */
+    #start {
+      position: fixed; inset: 0; display: grid; place-items: center;
+    }
+    #start img, #start::after { grid-area: 1 / 1; }
+    #start img { animation: heartbeat 2s ease-in-out infinite; }
+    #start::after {
+      content: ''; width: 100px; height: 100px; border-radius: 50%;
+      border: 2px solid #b3261e24; border-top-color: #b3261e;
+      animation: spin 2s linear infinite;
+    }
+    @keyframes heartbeat {
+      0%, 38%, 76%, 100% { transform: scale(1); }
+      20% { transform: scale(1.07); }
+      52% { transform: scale(1.035); }
+    }
+    @keyframes spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) {
+      #start img, #start::after { animation: none; }
+    }
+  </style>
+  <script>
+    window.addEventListener('flutter-first-frame',()=>document.querySelector('#start')?.remove(),{once:true});
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

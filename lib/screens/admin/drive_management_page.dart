@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
+
+import '../../widgets/map_location_picker.dart';
+
 import 'package:latlong2/latlong.dart';
 
 import '../../core/models.dart';
@@ -10,6 +12,7 @@ import '../../widgets/digos_vector_map.dart';
 import '../../widgets/illustrations.dart';
 import '../../widgets/layout.dart';
 import '../../widgets/tabang_dropdown.dart';
+import 'operations_map_page.dart';
 
 /// Blood-drive management for the chapter.
 ///
@@ -23,11 +26,13 @@ class DriveManagementPage extends StatefulWidget {
     super.key,
     required this.currentUser,
     this.embedded = false,
+    this.onOpenMap,
   });
 
   final AppUser currentUser;
+  final ValueChanged<BloodDrive>? onOpenMap;
 
-  /// Inside [OperationsWorkspacePage] the page supplies no header of its own.
+  /// The workspace already supplies top padding and a Drives tab.
   final bool embedded;
 
   @override
@@ -80,69 +85,50 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!widget.embedded)
-            PageHeader(
-              title: 'Blood drives',
-              subtitle:
-                  'Propose a drive for approval, and manage the schedule once '
-                  'it is approved.',
-              actions: [
-                if (_canPropose)
-                  FilledButton.icon(
-                    onPressed: () => _openAddDrive(),
-                    icon: const Icon(Icons.add, size: 15),
-                    label: const Text('Add drive'),
-                  ),
-                const HelpTip(
-                  title: 'Drive approval',
-                  message:
-                      'Staff propose a drive; it stays Awaiting approval until '
-                      'an admin approves it. Only approved drives reach the '
-                      'donor Home page, drive list and map pins.\n\n'
-                      'An admin can reject a proposal with a reason, or cancel '
-                      'an approved drive if the venue falls through. Rejected '
-                      'and cancelled drives stay here so they can be restored.',
-                ),
-              ],
-            )
-          else
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Propose a drive, then track it here until an admin '
-                    'approves it.',
-                    style: TextStyle(fontSize: 12.5, color: context.textMuted),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Blood drives',
+                  style: TextStyle(
+                    fontSize: widget.embedded ? 17 : 21,
+                    fontWeight: FontWeight.w800,
+                    color: context.textColor,
                   ),
                 ),
-                if (_canPropose)
-                  FilledButton.icon(
-                    onPressed: () => _openAddDrive(),
-                    icon: const Icon(Icons.add, size: 15),
-                    label: const Text('Add drive'),
-                  ),
+              ),
+              const HelpTip(
+                title: 'Drive approval',
+                message:
+                    'Staff propose a drive. An admin must approve it before it appears on '
+                    'Home, the community drive list and the public map.\n\n'
+                    'An admin can reject a proposal with a reason, cancel a scheduled drive '
+                    'or restore a rejected or cancelled drive.',
+              ),
+              if (_canPropose) ...[
                 const SizedBox(width: TabangSpace.sm),
-                const HelpTip(
-                  title: 'Drive approval',
-                  message:
-                      'Staff propose a drive; it stays Awaiting approval until '
-                      'an admin approves it. Only approved drives reach the '
-                      'donor Home page, drive list and map pins.\n\n'
-                      'An admin can reject a proposal with a reason, or cancel '
-                      'an approved drive if the venue falls through. Rejected '
-                      'and cancelled drives stay here so they can be restored.',
+                FilledButton.icon(
+                  onPressed: _openAddDrive,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: TabangSpace.md,
+                    ),
+                  ),
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('Add drive'),
                 ),
               ],
-            ),
+            ],
+          ),
           const SizedBox(height: TabangSpace.lg),
 
           if (pending.isNotEmpty) ...[
-            _sectionLabel(context, 'Awaiting approval'),
-            for (final drive in pending) _pendingCard(context, drive),
+            const SectionLabel('Awaiting approval'),
+            for (final drive in pending) _driveCard(context, drive),
             const SizedBox(height: TabangSpace.lg),
           ],
 
-          _sectionLabel(context, 'Scheduled'),
+          const SectionLabel('Scheduled'),
           if (scheduled.isEmpty)
             const EmptyState(
               art: TabangArt.inventory,
@@ -151,217 +137,158 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
                   'Approved drives appear here and on the donor Home page.',
             )
           else
-            for (final drive in scheduled) _scheduledCard(context, drive),
+            for (final drive in scheduled) _driveCard(context, drive),
 
           if (rejected.isNotEmpty) ...[
             const SizedBox(height: TabangSpace.lg),
-            _sectionLabel(context, 'Rejected'),
-            for (final drive in rejected) _rejectedCard(context, drive),
+            const SectionLabel('Rejected'),
+            for (final drive in rejected) _driveCard(context, drive),
           ],
 
           if (cancelled.isNotEmpty) ...[
             const SizedBox(height: TabangSpace.lg),
-            _sectionLabel(context, 'Cancelled'),
-            for (final drive in cancelled) _cancelledCard(context, drive),
+            const SectionLabel('Cancelled'),
+            for (final drive in cancelled) _driveCard(context, drive),
           ],
         ],
       ),
     );
   }
 
-  Widget _sectionLabel(BuildContext context, String text) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
-      child: SectionLabel(text),
+  void _openMap(BloodDrive drive) {
+    final open = widget.onOpenMap;
+    if (open != null) {
+      open(drive);
+      return;
+    }
+    // Standalone use still gets the same pin and a way back to the schedule.
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Map view')),
+          body: OperationsMapPage(
+            user: widget.currentUser,
+            focusDriveId: drive.id,
+          ),
+        ),
+      ),
     );
   }
 
-  // ------------------------------------------------------------------ cards
-
-  Widget _pendingCard(BuildContext context, BloodDrive drive) {
+  Widget _driveCard(BuildContext context, BloodDrive drive) {
     final proposer = _repo.userById(drive.proposedById ?? '');
+    final tone = switch (drive.approval) {
+      DriveApproval.pending => Tone.warning,
+      DriveApproval.approved =>
+        drive.status == 'Ongoing' ? Tone.success : Tone.info,
+      DriveApproval.cancelled => Tone.neutral,
+      DriveApproval.rejected => Tone.danger,
+    };
+    void openDetails() =>
+        showStaffDriveDetails(context, drive, onMapView: () => _openMap(drive));
+    final manage = <Widget>[
+      if (drive.approval == DriveApproval.pending) ...[
+        if (_isAdmin) ...[
+          FilledButton(
+            onPressed: () => _approve(drive),
+            child: const Text('Approve'),
+          ),
+          TextButton(
+            onPressed: () => _reject(drive),
+            child: const Text('Reject'),
+          ),
+        ],
+        if (_isAdmin || drive.proposedById == widget.currentUser.id)
+          TextButton(
+            onPressed: () => _withdraw(drive),
+            child: const Text('Withdraw'),
+          ),
+      ] else if (_isAdmin && drive.isLive)
+        TextButton.icon(
+          onPressed: () => _cancel(drive),
+          icon: const Icon(Icons.event_busy_outlined, size: 17),
+          label: const Text('Cancel drive'),
+        )
+      else if (_isAdmin && drive.approval == DriveApproval.rejected)
+        TextButton(
+          onPressed: () => _undoRejection(drive),
+          child: const Text('Back to the queue'),
+        )
+      else if (_isAdmin && drive.approval == DriveApproval.cancelled)
+        TextButton(
+          onPressed: () => _restore(drive),
+          child: const Text('Restore drive'),
+        ),
+    ];
     return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
+      padding: const EdgeInsets.only(bottom: TabangSpace.md),
       child: SurfaceCard(
-        padding: const EdgeInsets.all(TabangSpace.md),
+        key: ValueKey('staffDrive-${drive.id}'),
+        onTap: openDetails,
+        padding: const EdgeInsets.all(TabangSpace.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(child: _driveTitle(context, drive)),
-                StatusPill(
-                  drive.approval.label,
-                  tone: Tone.warning,
-                  dense: true,
+                Expanded(
+                  child: Text(
+                    drive.title,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: context.textColor,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: TabangSpace.sm),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 140),
+                  child: StatusPill(
+                    drive.isLive ? drive.status : drive.approval.label,
+                    tone: tone,
+                    dense: true,
+                  ),
                 ),
               ],
             ),
-            _driveFacts(context, drive),
-            if (proposer != null)
+            const SizedBox(height: TabangSpace.xs),
+            StaffDriveFacts(drive),
+            if (drive.approval == DriveApproval.pending && proposer != null)
               Text(
                 'Proposed by ${proposer.alias}',
-                style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                style: TextStyle(fontSize: 12.5, color: context.textMuted),
               ),
             if (drive.reviewNote != null)
               Text(
                 'Note: ${drive.reviewNote}',
-                style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                style: TextStyle(fontSize: 12.5, color: context.textMuted),
               ),
+            const SizedBox(height: TabangSpace.md),
+            Divider(height: 1, color: context.border),
             const SizedBox(height: TabangSpace.sm),
             Wrap(
               spacing: TabangSpace.sm,
               runSpacing: TabangSpace.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (_isAdmin) ...[
-                  FilledButton(
-                    onPressed: () => _approve(drive),
-                    child: const Text('Approve'),
+                TextButton.icon(
+                  onPressed: openDetails,
+                  icon: const Icon(Icons.info_outline, size: 17),
+                  label: const Text('Details'),
+                ),
+                if (staffDrivePoint(drive) != null)
+                  OutlinedButton.icon(
+                    onPressed: () => _openMap(drive),
+                    icon: const Icon(Icons.map_outlined, size: 17),
+                    label: const Text('Map view'),
                   ),
-                  TextButton(
-                    onPressed: () => _reject(drive),
-                    child: const Text('Reject'),
-                  ),
-                ] else
-                  Text(
-                    'An admin must approve this before it is published.',
-                    style: TextStyle(fontSize: 11.5, color: context.textMuted),
-                  ),
-                if (_isAdmin || drive.proposedById == widget.currentUser.id)
-                  TextButton(
-                    onPressed: () => _withdraw(drive),
-                    child: const Text('Withdraw'),
-                  ),
+                ...manage,
               ],
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _scheduledCard(BuildContext context, BloodDrive drive) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
-      child: SurfaceCard(
-        padding: const EdgeInsets.all(TabangSpace.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(child: _driveTitle(context, drive)),
-                StatusPill(
-                  drive.status,
-                  tone: drive.status == 'Ongoing' ? Tone.success : Tone.info,
-                  dense: true,
-                ),
-              ],
-            ),
-            _driveFacts(context, drive),
-            if (_isAdmin) ...[
-              const SizedBox(height: TabangSpace.sm),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => _cancel(drive),
-                  icon: const Icon(Icons.event_busy_outlined, size: 16),
-                  label: const Text('Cancel drive'),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _rejectedCard(BuildContext context, BloodDrive drive) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
-      child: SurfaceCard(
-        padding: const EdgeInsets.all(TabangSpace.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(child: _driveTitle(context, drive)),
-                const StatusPill('Rejected', tone: Tone.danger, dense: true),
-              ],
-            ),
-            if (drive.reviewNote != null)
-              Text(
-                drive.reviewNote!,
-                style: TextStyle(fontSize: 11.5, color: context.textMuted),
-              ),
-            if (_isAdmin) ...[
-              const SizedBox(height: TabangSpace.sm),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => _undoRejection(drive),
-                  child: const Text('Back to the queue'),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _cancelledCard(BuildContext context, BloodDrive drive) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
-      child: SurfaceCard(
-        padding: const EdgeInsets.all(TabangSpace.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(child: _driveTitle(context, drive)),
-                const StatusPill('Cancelled', tone: Tone.neutral, dense: true),
-              ],
-            ),
-            _driveFacts(context, drive),
-            if (_isAdmin) ...[
-              const SizedBox(height: TabangSpace.sm),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => _restore(drive),
-                  child: const Text('Restore drive'),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _driveTitle(BuildContext context, BloodDrive drive) {
-    return Text(
-      drive.title,
-      style: TextStyle(
-        fontSize: 14,
-        fontWeight: FontWeight.w700,
-        color: context.textColor,
-      ),
-    );
-  }
-
-  Widget _driveFacts(BuildContext context, BloodDrive drive) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 2),
-      child: Text(
-        '${drive.venue} · ${drive.barangay} · '
-        '${formatDateTime(drive.startsAt)} to '
-        '${formatDateTime(drive.endsAt)} · '
-        '${drive.expectedDonors} expected',
-        style: TextStyle(fontSize: 11.5, color: context.textMuted),
       ),
     );
   }
@@ -393,7 +320,7 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
               actorId: widget.currentUser.id,
             )
           : null,
-      undone: 'Approval undone; the drive is back in the queue.',
+      undone: 'Approval undone. The drive is back in the queue.',
     );
   }
 
@@ -409,7 +336,7 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
           children: [
             Text(
               'The proposer sees your reason.',
-              style: TextStyle(fontSize: 12.5, color: dialogContext.textMuted),
+              style: TextStyle(fontSize: 13.5, color: dialogContext.textMuted),
             ),
             const SizedBox(height: TabangSpace.sm),
             TextField(
@@ -423,6 +350,7 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
             ),
           ],
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -452,7 +380,7 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
               actorId: widget.currentUser.id,
             )
           : null,
-      undone: 'Rejection undone; the drive is back in the queue.',
+      undone: 'Rejection undone. The drive is back in the queue.',
     );
   }
 
@@ -482,7 +410,7 @@ class _DriveManagementPageState extends State<DriveManagementPage> {
               actorId: widget.currentUser.id,
             )
           : null,
-      undone: 'Cancellation undone; the drive is scheduled again.',
+      undone: 'Cancellation undone. The drive is scheduled again.',
     );
   }
 
@@ -666,9 +594,9 @@ class _AddDriveDialogState extends State<_AddDriveDialog> {
   /// Opens the map picker; a chosen point fills [_pin] and, when it lands
   /// inside a barangay, auto-detects [_barangay].
   Future<void> _pickLocation() async {
-    final result = await showDialog<_PickResult>(
+    final result = await showDialog<MapLocation>(
       context: context,
-      builder: (context) => _LocationPickerDialog(initial: _pin),
+      builder: (context) => MapLocationPicker(initial: _pin),
     );
     if (result == null) return;
     setState(() {
@@ -693,7 +621,7 @@ class _AddDriveDialogState extends State<_AddDriveDialog> {
                 Text(
                   'The drive is sent to the chapter admin for approval before '
                   'donors see it.',
-                  style: TextStyle(fontSize: 12.5, color: context.textMuted),
+                  style: TextStyle(fontSize: 13.5, color: context.textMuted),
                 ),
                 const SizedBox(height: TabangSpace.md),
                 TextFormField(
@@ -718,10 +646,10 @@ class _AddDriveDialogState extends State<_AddDriveDialog> {
                   validator: (value) =>
                       (value ?? '').trim().isEmpty ? 'Where is it held?' : null,
                 ),
-                const SizedBox(height: TabangSpace.sm),
+                const SizedBox(height: TabangSpace.md),
                 OutlinedButton.icon(
                   onPressed: _pickLocation,
-                  icon: const Icon(Icons.place_outlined, size: 16),
+                  icon: const Icon(Icons.place_outlined, size: 17),
                   label: Text(
                     _pin == null
                         ? 'Pin the venue on the map'
@@ -736,7 +664,7 @@ class _AddDriveDialogState extends State<_AddDriveDialog> {
                         : 'Barangay detected: $_barangay (filled in below, '
                               'editable).',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       height: 1.4,
                       color: _barangay == null
                           ? TabangColors.danger
@@ -847,6 +775,7 @@ class _AddDriveDialogState extends State<_AddDriveDialog> {
           ),
         ),
       ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
@@ -900,124 +829,8 @@ class _AddDriveDialogState extends State<_AddDriveDialog> {
       borderRadius: BorderRadius.circular(TabangRadius.sm),
       child: InputDecorator(
         decoration: InputDecoration(labelText: label, isDense: true),
-        child: Text(value, style: const TextStyle(fontSize: 13)),
+        child: Text(value, style: const TextStyle(fontSize: 14)),
       ),
-    );
-  }
-}
-
-/// What the location picker returns: the map-frame point and the barangay
-/// detected under it (null when the tap fell outside every barangay).
-class _PickResult {
-  const _PickResult(this.point, this.barangay);
-
-  final LatLng point;
-  final String? barangay;
-}
-
-/// Tap-to-pin venue picker.
-///
-/// The proposer taps anywhere on the Digos map; the pin lands exactly there and
-/// the barangay under it is detected from the same polygons the rest of the app
-/// uses. The chosen point is returned in the map frame and converted back to
-/// OSM coordinates by the caller, so the drive's marker round-trips.
-class _LocationPickerDialog extends StatefulWidget {
-  const _LocationPickerDialog({this.initial});
-
-  final LatLng? initial;
-
-  @override
-  State<_LocationPickerDialog> createState() => _LocationPickerDialogState();
-}
-
-class _LocationPickerDialogState extends State<_LocationPickerDialog> {
-  final MapController _controller = MapController();
-  late LatLng? _pin = widget.initial;
-  String? _barangay;
-
-  @override
-  void initState() {
-    super.initState();
-    // Resolve the barangay for an already-chosen pin so the footer is correct
-    // on open.
-    final initial = widget.initial;
-    if (initial != null) _barangay = DigosVectorMap.barangayAt(initial);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Pin the drive venue'),
-      content: SizedBox(
-        width: 620,
-        height: 460,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Tap the exact spot. The barangay is detected from where you '
-              'pin, then filled into the form.',
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
-            ),
-            const SizedBox(height: TabangSpace.sm),
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(TabangRadius.sm),
-                child: DigosVectorMap(
-                  controller: _controller,
-                  donorCounts: const {},
-                  drives: const [],
-                  selectedBarangay: null,
-                  mapDark: context.isDark,
-                  venuePin: _pin,
-                  onSelectBarangay: (_) {},
-                  onDriveTap: (_) {},
-                  onFacilityTap: (_) {},
-                  onMapTap: (point, barangay) => setState(() {
-                    _pin = point;
-                    _barangay = barangay;
-                  }),
-                ),
-              ),
-            ),
-            const SizedBox(height: TabangSpace.sm),
-            Row(
-              children: [
-                Icon(
-                  Icons.place_outlined,
-                  size: 16,
-                  color: _pin == null
-                      ? context.textMuted
-                      : TabangColors.crimson,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    _pin == null
-                        ? 'No location pinned yet.'
-                        : _barangay == null
-                        ? 'Pinned — that point is outside a barangay.'
-                        : 'Pinned in $_barangay.',
-                    style: TextStyle(fontSize: 12.5, color: context.textColor),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _pin == null
-              ? null
-              : () => Navigator.pop(context, _PickResult(_pin!, _barangay)),
-          child: const Text('Use this location'),
-        ),
-      ],
     );
   }
 }

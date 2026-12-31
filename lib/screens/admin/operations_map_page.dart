@@ -9,15 +9,138 @@ import '../../core/models.dart';
 import '../../core/repository.dart';
 import '../../theme.dart';
 import '../../widgets/common.dart';
+import '../../widgets/map_places.dart';
 import '../../widgets/digos_map_pane.dart';
 import '../../widgets/digos_vector_map.dart';
 import '../../widgets/donor_list_card.dart';
 import '../../widgets/illustrations.dart';
+import '../../widgets/map_directory.dart';
 import '../../widgets/map_split_handle.dart';
 import '../../widgets/request_document_list.dart';
 import '../../widgets/request_list_card.dart';
 import '../../widgets/request_review_dialogs.dart';
 import '../../widgets/user_record_dialog.dart';
+
+/// Venue coordinates are in the OSM frame. Barangay centroids are already
+/// in map coordinates, so only an actual venue should be rebased.
+LatLng? staffDrivePoint(BloodDrive drive) {
+  if (drive.lat != null && drive.lng != null) {
+    return DigosVectorMap.toMapFrame(LatLng(drive.lat!, drive.lng!));
+  }
+  return DigosVectorMap.centroidOf(
+    DigosBarangays.canonical(drive.barangay) ?? drive.barangay,
+  );
+}
+
+/// Keep the pin and the Drives card in sync, including the review state.
+Future<void> showStaffDriveDetails(
+  BuildContext context,
+  BloodDrive drive, {
+  required VoidCallback onMapView,
+}) async {
+  final repo = TabangRepository.instance;
+  final proposer = repo.userById(drive.proposedById ?? '');
+  final reviewer = repo.userById(drive.reviewedById ?? '');
+  final hasLocation = staffDrivePoint(drive) != null;
+  final showMap = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => TabangDialog(
+      title: drive.title,
+      subtitle: drive.isLive ? drive.status : drive.approval.label,
+      icon: Icons.event_outlined,
+      actions: TabangDialogActions(
+        leading: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+        trailing: [
+          if (hasLocation)
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              icon: const Icon(Icons.map_outlined, size: 17),
+              label: const Text('Map view'),
+            ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          StaffDriveFacts(drive),
+          const SizedBox(height: TabangSpace.md),
+          Divider(height: 1, color: context.border),
+          const SizedBox(height: TabangSpace.md),
+          Text(
+            drive.isLive &&
+                    drive.status != 'Completed' &&
+                    drive.isOpenForRegistration
+                ? 'Registration open'
+                : 'Registration closed',
+          ),
+          if (proposer != null) Text('Proposed by ${proposer.alias}'),
+          if (reviewer != null) Text('Reviewed by ${reviewer.alias}'),
+          if (drive.reviewNote != null) Text('Note: ${drive.reviewNote}'),
+          if (!hasLocation)
+            const Text('No map location available.')
+          else if (drive.lat == null || drive.lng == null)
+            const Text(
+              'Map view shows the barangay centre, not the exact venue.',
+            ),
+        ],
+      ),
+    ),
+  );
+  if (showMap == true && context.mounted) onMapView();
+}
+
+/// Compact, scannable facts shared by the schedule and drive details.
+class StaffDriveFacts extends StatelessWidget {
+  const StaffDriveFacts(this.drive, {super.key});
+
+  final BloodDrive drive;
+
+  @override
+  Widget build(BuildContext context) {
+    final location =
+        drive.venue.toLowerCase().contains(drive.barangay.toLowerCase())
+        ? drive.venue
+        : '${drive.venue} · ${drive.barangay}';
+    final end = DateUtils.isSameDay(drive.startsAt, drive.endsAt)
+        ? MaterialLocalizations.of(context).formatTimeOfDay(
+            TimeOfDay.fromDateTime(drive.endsAt),
+            alwaysUse24HourFormat: true,
+          )
+        : formatDateTime(drive.endsAt);
+    Widget fact(IconData icon, String value) => Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: context.textMuted),
+          const SizedBox(width: TabangSpace.sm),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(fontSize: 13, color: context.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        fact(Icons.place_outlined, location),
+        fact(
+          Icons.schedule_outlined,
+          '${formatDateTime(drive.startsAt)} – $end',
+        ),
+        fact(Icons.people_outline, '${drive.expectedDonors} expected donors'),
+      ],
+    );
+  }
+}
 
 /// How the map and the request panel share a screen.
 ///
@@ -37,6 +160,12 @@ class OperationsMapPage extends StatefulWidget {
     super.key,
     required this.user,
     this.onOpenInventory,
+    this.onManageFacilities,
+    this.onManageDrives,
+    this.focusFacility,
+    this.focusFacilityToken = 0,
+    this.focusDriveId,
+    this.focusDriveToken = 0,
     this.onOpenRequests,
     this.onOpenUsers,
     this.onOpenMessages,
@@ -44,7 +173,15 @@ class OperationsMapPage extends StatefulWidget {
   });
 
   final AppUser user;
-  final VoidCallback? onOpenInventory;
+  final String? focusDriveId;
+  final int focusDriveToken;
+  final VoidCallback? onOpenInventory, onManageFacilities, onManageDrives;
+
+  /// Refreshes the workspace so its only tab row matches a directory picked
+  /// on the map, instead of showing the previous section's label.
+
+  final DigosFacilityPin? focusFacility;
+  final int focusFacilityToken;
 
   /// Jumps to the Inventory page's Requests tab and scrolls to this request.
   final ValueChanged<String>? onOpenRequests;
@@ -67,6 +204,11 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
   final MapController _mapController = MapController();
 
   String? _selected;
+  String? _selectedDriveId;
+  String? _selectedFacility;
+  LatLng? _pendingPoint;
+  final _driveKey = GlobalKey();
+  final _facilityKey = GlobalKey();
   BloodType? _bloodType;
   String _query = '';
   _OperationsMapMode _mapMode = _OperationsMapMode.half;
@@ -86,8 +228,8 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
   /// are set together there so they cannot disagree.
   bool _showDonorDensity = false;
 
-  /// 0 = requests, 1 = donors.
-  int _paneTab = 0;
+  // Use the same indices as Community. Staff start with their request queue.
+  int _paneTab = 3;
 
   /// Follows the app's effective theme (system-aware) unless the style button
   /// on the map has set a per-visit override.
@@ -98,6 +240,86 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
   void initState() {
     super.initState();
     _repo.addListener(_refresh);
+    if (widget.focusFacility != null) {
+      _focusFacility(widget.focusFacility!);
+    } else {
+      _focusDrive(widget.focusDriveId);
+    }
+  }
+
+  @override
+  void didUpdateWidget(OperationsMapPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusDriveToken != widget.focusDriveToken ||
+        oldWidget.focusDriveId != widget.focusDriveId) {
+      _focusDrive(widget.focusDriveId);
+    } else if (widget.focusFacilityToken != oldWidget.focusFacilityToken &&
+        widget.focusFacility != null) {
+      _focusFacility(widget.focusFacility!);
+    }
+  }
+
+  void _focusDrive(String? id) {
+    if (id == null) return;
+    final drive = _repo.allDrives.where((d) => d.id == id).firstOrNull;
+    if (drive == null) return;
+    _selectedDriveId = drive.id;
+    _selectedFacility = null;
+    _paneTab = 2;
+    _selected = DigosBarangays.canonical(drive.barangay) ?? drive.barangay;
+    _pendingPoint = staffDrivePoint(drive);
+    _revealPlace(_driveKey);
+  }
+
+  void _focusFacility(DigosFacilityPin pin) {
+    _selectedDriveId = null;
+    _selectedFacility = pin.name;
+    _selected = null;
+    _paneTab = 1;
+    _pendingPoint = DigosVectorMap.toMapFrame(pin.point);
+    _revealPlace(_facilityKey);
+  }
+
+  void _revealPlace(GlobalKey key) {
+    _query = '';
+    _mapMode = _OperationsMapMode.half;
+    _mapFraction = _halfFraction;
+    _panelWidth = _widePanelWidth;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final card = key.currentContext;
+      if (card != null) Scrollable.ensureVisible(card, alignment: 0.08);
+    });
+  }
+
+  void _openFacility(DigosFacilityPin pin) {
+    setState(() => _focusFacility(pin));
+    showMapFacility(
+      context,
+      pin,
+      onChapter: widget.onOpenInventory,
+      chapterAction: 'Open inventory',
+    );
+  }
+
+  void _openDrive(BloodDrive drive) {
+    setState(() => _focusDrive(drive.id));
+    showStaffDriveDetails(
+      context,
+      drive,
+      onMapView: () => setState(() => _focusDrive(drive.id)),
+    );
+  }
+
+  void _selectBarangay(String? name) {
+    setState(() {
+      // Clicking the selected zone again returns to the whole city.
+      final deselecting = name != null && name == _selected;
+      _selected = deselecting ? null : name;
+      _selectedDriveId = null;
+      _selectedFacility = null;
+      _pendingPoint = null;
+    });
   }
 
   @override
@@ -122,69 +344,24 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
 
   List<DigosDriveMarker> get _driveMarkers {
     final markers = <DigosDriveMarker>[];
-    for (final drive in _repo.drives) {
-      if (drive.status == 'Completed') continue;
-      final barangay =
-          DigosBarangays.canonical(drive.barangay) ?? drive.barangay;
-      // Venue seeds are true OSM coordinates; centroids are already in the
-      // hand-traced map frame. Rebase only the former so the marker sits on
-      // its venue under the nudged raster.
-      final point = (drive.lat != null && drive.lng != null)
-          ? DigosVectorMap.toMapFrame(LatLng(drive.lat!, drive.lng!))
-          : DigosVectorMap.centroidOf(barangay);
+    for (final drive in _repo.allDrives) {
+      final selected = drive.id == _selectedDriveId;
+      // An archived or proposed venue is visible only when explicitly
+      // previewed here. Public and ordinary staff pins stay live-only.
+      if (!selected && (!drive.isLive || drive.status == 'Completed')) continue;
+      final point = staffDrivePoint(drive);
       if (point == null) continue;
       markers.add(
-        DigosDriveMarker(title: drive.title, barangay: barangay, point: point),
+        DigosDriveMarker(
+          title: drive.title,
+          barangay: DigosBarangays.canonical(drive.barangay) ?? drive.barangay,
+          point: point,
+          highlighted: selected,
+          onTap: () => _openDrive(drive),
+        ),
       );
     }
     return markers;
-  }
-
-  /// Actionable requests per barangay, filtered by the same blood-type chips
-  /// the community map uses.
-  ///
-  /// Matches the panel list exactly: **Awaiting verification** requests count
-  /// too, otherwise a queue made up only of newly submitted requests paints no
-  /// heat at all and the map reads as empty.
-  Map<String, int> get _requestCounts {
-    final counts = <String, int>{};
-    for (final request in _repo.requests) {
-      if (request.status != RequestStatus.pendingReview &&
-          request.status != RequestStatus.open &&
-          request.status != RequestStatus.matched) {
-        continue;
-      }
-      if (_bloodType != null && request.bloodType != _bloodType) continue;
-      counts.update(request.barangay, (value) => value + 1, ifAbsent: () => 1);
-    }
-    return counts;
-  }
-
-  List<BloodRequest> get _visibleRequests {
-    final q = _query.trim().toLowerCase();
-    final list = _repo.staffRequestQueue.where((request) {
-      if (_selected != null && request.barangay != _selected) return false;
-      if (_bloodType != null && request.bloodType != _bloodType) return false;
-      if (q.isEmpty) return true;
-      return request.id.toLowerCase().contains(q) ||
-          request.patientAlias.toLowerCase().contains(q) ||
-          request.hospital.toLowerCase().contains(q) ||
-          request.barangay.toLowerCase().contains(q) ||
-          request.bloodType.label.toLowerCase().contains(q);
-    }).toList();
-    return list;
-  }
-
-  /// Donors shown in the panel's Donors tab: the same audience Find Donor
-  /// lists, narrowed by the selected barangay and the search box.
-  List<AppUser> get _visibleDonors {
-    final q = _query.trim().toLowerCase();
-    return _repo.findDonors(barangay: _selected).where((donor) {
-      if (q.isEmpty) return true;
-      return donor.mapHandle.toLowerCase().contains(q) ||
-          (donor.shareBarangay && donor.barangay.toLowerCase().contains(q)) ||
-          (donor.bloodType?.label.toLowerCase().contains(q) ?? false);
-    }).toList();
   }
 
   // ------------------------------------------------------------------- build
@@ -205,14 +382,24 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
       builder: (context, constraints) {
         // Same breakpoint as Find Donor: only phones stack the map above the
         // panel.
+        final directory = MapDirectory(
+          repo: _repo,
+          viewer: widget.user,
+          type: _bloodType,
+          donorLayer: _showDonorDensity,
+          query: _query,
+          area: _selected,
+          staff: true,
+        );
         final narrow = constraints.maxWidth < 760;
         return narrow
             ? _buildNarrowLayout(
                 context,
+                directory,
                 width: constraints.maxWidth,
                 height: constraints.maxHeight,
               )
-            : _buildWideLayout(context, width: constraints.maxWidth);
+            : _buildWideLayout(context, directory, width: constraints.maxWidth);
       },
     );
   }
@@ -225,7 +412,8 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
   /// map-only); pull it up to grow the list. Releasing near the middle restores
   /// the normal half-and-half split.
   Widget _buildNarrowLayout(
-    BuildContext context, {
+    BuildContext context,
+    MapDirectory directory, {
     required double width,
     required double height,
   }) {
@@ -252,7 +440,7 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
               SizedBox(
                 width: width,
                 height: mapHeight,
-                child: _buildMapPane(context, compact: true),
+                child: _buildMapPane(context, directory, compact: true),
               ),
             MapSplitHandle(
               key: const ValueKey('mapSplitHandle'),
@@ -273,7 +461,7 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
                         alignment: Alignment.topCenter,
                         minHeight: layoutHeight,
                         maxHeight: layoutHeight,
-                        child: _buildPanel(context, compact: true),
+                        child: _buildPanel(context, directory, compact: true),
                       ),
                     ),
             ),
@@ -319,7 +507,11 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
   /// Wide arrangement: the divider is a vertical bar between the map and the
   /// request panel. Drag it left to shrink the panel to zero (map only), or
   /// right to widen it.
-  Widget _buildWideLayout(BuildContext context, {required double width}) {
+  Widget _buildWideLayout(
+    BuildContext context,
+    MapDirectory directory, {
+    required double width,
+  }) {
     final maxPanel = math.max(260.0, math.min(520.0, width * 0.55));
     final panelTarget = _mapMode == _OperationsMapMode.mapOnly
         ? 0.0
@@ -335,7 +527,7 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
           children: [
             // Same element slot at every width, so collapsing the last few
             // pixels does not rebuild the map and reset its camera.
-            Expanded(child: _buildMapPane(context, compact: false)),
+            Expanded(child: _buildMapPane(context, directory, compact: false)),
             MapSplitHandle(
               key: const ValueKey('mapSplitHandle'),
               vertical: true,
@@ -363,7 +555,11 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
                                 left: BorderSide(color: context.border),
                               ),
                             ),
-                            child: _buildPanel(context, compact: false),
+                            child: _buildPanel(
+                              context,
+                              directory,
+                              compact: false,
+                            ),
                           ),
                         ),
                       ),
@@ -403,55 +599,68 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
     });
   }
 
-  Widget _buildMapPane(BuildContext context, {required bool compact}) {
-    final selected = _selected;
-    final requestsHere = selected == null
-        ? 0
-        : _repo.openRequestsIn(selected).length;
-    final registrationsHere = selected == null
-        ? 0
-        : _repo.pendingApplicationsByBarangay()[selected]?.toInt() ?? 0;
-    final summary = selected == null
+  Widget _buildMapPane(
+    BuildContext context,
+    MapDirectory directory, {
+    required bool compact,
+  }) {
+    // A collapsed phone map has no controller until the split starts
+    // reopening. Wait for the frame that actually builds the map pane.
+    final markers = _driveMarkers;
+    final pins = publishedFacilityPins();
+    final point = _pendingPoint;
+    if (point != null) {
+      _pendingPoint = null;
+      final facility = _selectedFacility;
+      final driveId = _selectedDriveId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            facility != _selectedFacility ||
+            driveId != _selectedDriveId) {
+          return;
+        }
+        _mapController.move(
+          facility == null
+              ? DigosVectorMap.selectedDrivePoint(markers, pins) ?? point
+              : point,
+          facility == null ? 14.5 : 15,
+        );
+      });
+    }
+    final drive = _selectedDriveId == null
         ? null
-        : '$requestsHere request${requestsHere == 1 ? '' : 's'}'
-              ' · $registrationsHere registration'
-              '${registrationsHere == 1 ? '' : 's'}';
-
+        : _repo.allDrives.where((d) => d.id == _selectedDriveId).firstOrNull;
+    final selected = _selected;
     return DigosMapPane(
       controller: _mapController,
-      donorCounts: _repo.donorCountsByBarangay(),
-      // A null requestCounts makes the shared map paint the donor-density
-      // ramp; the legend switch decides which ramp is live.
-      requestCounts: _showDonorDensity ? null : _requestCounts,
-      drives: _driveMarkers,
+      donorCounts: directory.donorCounts,
+      requestCounts: _showDonorDensity ? null : directory.requestCounts,
+      heatFilterLabel: _bloodType?.label,
+      drives: markers,
+      facilities: pins,
+      selectedFacilityName: _selectedFacility,
+      onClearFacilitySelection: () => _selectBarangay(null),
       selectedBarangay: selected,
-      selectedSummary: summary,
+      title: drive?.title ?? 'Digos City Barangay Map',
+      selectedSummary: drive == null
+          ? directory.summary
+          : drive.lat == null || drive.lng == null
+          ? 'Approximate area'
+          : 'Drive venue',
       mapDark: _mapDark,
-      onSelectBarangay: (name) => setState(() => _selected = name),
-      onDriveTap: (barangay) => setState(() => _selected = barangay),
-      onFacilityTap: (pin) => showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(pin.name),
-          content: Text(pin.note),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      ),
+      onSelectBarangay: _selectBarangay,
+      onDriveTap: _selectBarangay,
+      onFacilityTap: _openFacility,
       onToggleMapDark: () => setState(() {
         _mapDarkOverride = !_mapDark;
         _mapDark = _mapDarkOverride!;
       }),
       compact: compact,
-      chips: [
-        _typeChip(context, null, 'ALL'),
-        ...BloodType.values.map((t) => _typeChip(context, t, t.label)),
-      ],
-      legend: _buildLegend(context, compact: compact),
+      chips: directory.chips(
+        context,
+        (type) => setState(() => _bloodType = type),
+      ),
+      legend: _buildLegend(context, directory, compact: compact),
       listCollapsed: _mapMode == _OperationsMapMode.mapOnly,
       // The restore bubble always returns to the normal half split, whichever
       // way the divider was dragged before.
@@ -464,39 +673,18 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
           _panelWidth = _widePanelWidth;
         }
       }),
-      listLabel: 'request list',
-      listIcon: _paneTab == 0
-          ? Icons.assignment_outlined
-          : Icons.person_add_alt_1_outlined,
-    );
-  }
-
-  Widget _typeChip(BuildContext context, BloodType? type, String label) {
-    final selected = _bloodType == type;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(TabangRadius.pill),
-        onTap: () => setState(() => _bloodType = type),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: selected ? TabangColors.crimson : context.surface,
-            borderRadius: BorderRadius.circular(TabangRadius.pill),
-            border: Border.all(
-              color: selected ? TabangColors.crimson : context.border,
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: selected ? Colors.white : context.textColor,
-            ),
-          ),
-        ),
-      ),
+      listLabel: const [
+        'donor list',
+        'facilities list',
+        'drive list',
+        'request list',
+      ][_paneTab],
+      listIcon: const [
+        Icons.person_add_alt_1_outlined,
+        Icons.local_hospital_outlined,
+        Icons.event_outlined,
+        Icons.assignment_outlined,
+      ][_paneTab],
     );
   }
 
@@ -506,307 +694,136 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
   /// disagree. Both controls route through here.
   void _selectPaneTab(int tab) {
     setState(() {
+      if (tab != _paneTab) _query = '';
       _paneTab = tab;
-      // 0 = requests, 1 = donors.
-      _showDonorDensity = tab == 1;
+      if (tab != 2) _selectedDriveId = null;
+      if (tab != 1) _selectedFacility = null;
+      if (tab == 0 || tab == 3) _showDonorDensity = tab == 0;
     });
   }
 
-  Widget _buildLegend(BuildContext context, {required bool compact}) {
-    // Staff get both ramps through one two-state switch: the amber
-    // request-workload heat (the default, matching the old operations map) and
-    // the same warm donor-density ramp the community map uses.
-    final donor = _showDonorDensity;
-    return DigosLegendPanel(
-      // No legend title: the layer chips below already name the active ramp
-      // ("Donor density" / "Requests"), so a heading repeated the switch.
-      title: '',
+  Widget _buildLegend(
+    BuildContext context,
+    MapDirectory directory, {
+    required bool compact,
+  }) {
+    return directory.legend(
       compact: compact,
-      header: Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          _layerToggle(context, compact: compact, donor: true),
-          _layerToggle(context, compact: compact, donor: false),
-        ],
-      ),
-      entries: donor
-          ? [
-              DigosLegendEntry(
-                color: digosHeatColor(0, dark: _mapDark),
-                label: compact ? '0' : 'No available donors',
-              ),
-              DigosLegendEntry(
-                color: digosHeatColor(1, dark: _mapDark),
-                label: compact ? '1–2' : '1–2 donors',
-              ),
-              DigosLegendEntry(
-                color: digosHeatColor(4, dark: _mapDark),
-                label: compact ? '3–5' : '3–5 donors',
-              ),
-              DigosLegendEntry(
-                color: digosHeatColor(7, dark: _mapDark),
-                label: compact ? '6+' : '6+ donors',
-              ),
-            ]
-          : [
-              DigosLegendEntry(
-                color: digosRequestColor(0, dark: _mapDark),
-                label: compact ? '0' : 'None open',
-              ),
-              DigosLegendEntry(
-                color: digosRequestColor(1, dark: _mapDark),
-                label: compact ? '1' : '1 request',
-              ),
-              DigosLegendEntry(
-                color: digosRequestColor(3, dark: _mapDark),
-                label: compact ? '2–3' : '2–3 requests',
-              ),
-              DigosLegendEntry(
-                color: digosRequestColor(6, dark: _mapDark),
-                label: compact ? '4+' : '4+ requests',
-              ),
-            ],
+      mapDark: _mapDark,
+      keyPrefix: 'operations',
+      onLayerChanged: (donor) => _selectPaneTab(donor ? 0 : 3),
       footer: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.bloodtype, size: 12, color: TabangColors.crimson),
+          const Icon(Icons.bloodtype, size: 13, color: TabangColors.crimson),
           const SizedBox(width: 4),
           Text(
             'Chapter',
-            style: TextStyle(fontSize: 11, color: context.textMuted),
+            style: TextStyle(fontSize: 12, color: context.textMuted),
           ),
         ],
       ),
     );
   }
 
-  /// Small two-state switch inside the map legend card.
-  Widget _layerToggle(
-    BuildContext context, {
+  Widget _buildPanel(
+    BuildContext context,
+    MapDirectory directory, {
     required bool compact,
-    required bool donor,
   }) {
-    final selected = _showDonorDensity == donor;
-    return InkWell(
-      key: ValueKey(donor ? 'operationsHeatDonors' : 'operationsHeatRequests'),
-      borderRadius: BorderRadius.circular(TabangRadius.xs),
-      onTap: () => _selectPaneTab(donor ? 1 : 0),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected
-              ? (context.isDark
-                    ? TabangColors.crimson.withValues(alpha: 0.22)
-                    : TabangColors.crimsonSoft)
-              : null,
-          borderRadius: BorderRadius.circular(TabangRadius.xs),
-          border: Border.all(
-            color: selected
-                ? TabangColors.crimson.withValues(alpha: 0.45)
-                : context.border,
-          ),
-        ),
-        child: Text(
-          donor ? (compact ? 'Donors' : 'Donor density') : 'Requests',
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            color: selected ? TabangColors.crimson : context.textMuted,
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Tab label with its own count, so the queue size reads on the tab instead
-  /// of floating beside the heading where it looked like a Collapse badge.
-  Widget _tabLabel(String label, int count) {
-    // scaleDown: the equal-width segments can be narrower than the label at
-    // the panel's 330 px cap (and in tests, whose font is much wider), so the
-    // label shrinks instead of overflowing.
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, softWrap: false),
-          const SizedBox(width: 6),
-          // A bare count, not a StatusPill: the pill's padding pushed
-          // "Registrations" past the edge of the 330 px side panel.
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-            decoration: BoxDecoration(
-              color: context.surfaceAlt,
-              borderRadius: BorderRadius.circular(TabangRadius.pill),
-            ),
-            child: Text(
-              '$count',
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: TabangColors.crimson,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPanel(BuildContext context, {required bool compact}) {
-    final requests = _visibleRequests;
-    final donors = _visibleDonors;
-    final heading = _paneTab == 0
-        ? (_selected == null ? 'Open requests' : 'Requests in $_selected')
-        : (_selected == null ? 'Donors' : 'Donors in $_selected');
-    final count = _paneTab == 0 ? requests.length : donors.length;
-
+    final requests = directory.requests;
+    final donors = directory.donors;
+    final pins = publishedFacilityPins();
+    final drives = _repo.allDrives
+        .where(
+          (d) =>
+              d.id == _selectedDriveId ||
+              (d.isLive &&
+                  d.status != 'Completed' &&
+                  matchesDriveArea(d, _selected)),
+        )
+        .toList();
+    final heading = switch (_paneTab) {
+      0 => _selected == null ? 'Donors' : 'Donors in $_selected',
+      1 => 'Facilities',
+      2 => _selected == null ? 'Blood drives' : 'Drives in $_selected',
+      _ => _selected == null ? 'Open requests' : 'Requests in $_selected',
+    };
+    final count = [
+      donors.length,
+      pins.length,
+      drives.length,
+      requests.length,
+    ][_paneTab];
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            TabangSpace.lg,
-            TabangSpace.lg,
-            TabangSpace.lg,
-            TabangSpace.sm,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Same anatomy as Find Donor: heading first (the map/list switch
-              // is now the draggable divider below the map), then the
-              // segmented tabs, then the search field.
-              Row(
-                // Same anatomy as Find Donor: the count sits beside the
-                // heading, the clear-filter action stays at the far right.
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            heading,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.15,
-                              color: context.textColor,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: TabangSpace.sm),
-                        CountBadge(
-                          count,
-                          semanticLabel:
-                              '$count '
-                              '${_paneTab == 0 ? 'open requests' : 'donors'}',
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_selected != null)
-                    Tooltip(
-                      message: 'Clear barangay filter',
-                      child: InkWell(
-                        key: const ValueKey('clearOperationsBarangayFilter'),
-                        onTap: () => setState(() => _selected = null),
-                        borderRadius: BorderRadius.circular(20),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.close,
-                            size: 14,
-                            color: context.textMuted,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: TabangSpace.sm),
-              SizedBox(
-                width: double.infinity,
-                // Text-only segments, exactly like Find Donor: with icons the
-                // labels wrap in a 330 px side panel.
-                child: SegmentedButton<int>(
-                  segments: [
-                    ButtonSegment(
-                      value: 0,
-                      label: _tabLabel('Requests', requests.length),
-                    ),
-                    ButtonSegment(
-                      value: 1,
-                      label: _tabLabel('Donors', donors.length),
-                    ),
-                  ],
-                  selected: {_paneTab},
-                  showSelectedIcon: false,
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    padding: WidgetStatePropertyAll(
-                      EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
-                  ),
-                  onSelectionChanged: (selection) =>
-                      _selectPaneTab(selection.first),
-                ),
-              ),
-              const SizedBox(height: TabangSpace.sm),
-              TextField(
-                onChanged: (value) => setState(() => _query = value),
-                style: const TextStyle(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: _paneTab == 0
-                      ? 'Search request # or barangay'
-                      : 'Search donor or barangay',
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search, size: 16),
-                ),
-              ),
-            ],
-          ),
+        MapDirectoryHeader(
+          heading: heading,
+          count: count,
+          tab: _paneTab,
+          staff: true,
+          onTab: _selectPaneTab,
+          onSearch: (value) => setState(() => _query = value),
+          onClear: _selected == null ? null : () => _selectBarangay(null),
+          onManage: switch (_paneTab) {
+            1 => widget.onManageFacilities,
+            2 => widget.onManageDrives,
+            _ => null,
+          },
+          manageTooltip: _paneTab == 2 ? 'Manage drives' : 'Manage facilities',
+          manageKey: _paneTab == 2 ? 'manageMapDrives' : 'manageMapFacilities',
         ),
         Divider(height: 1, color: context.border),
         Expanded(
-          child: _paneTab == 0
-              ? (requests.isEmpty
-                    ? EmptyState(
-                        art: TabangArt.requests,
-                        title: 'Nothing open',
-                        message: _selected == null
-                            ? 'No request needs staff action right now.'
-                            : 'No request needs staff action in $_selected.',
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.all(TabangSpace.md),
-                        itemCount: requests.length,
-                        separatorBuilder: (_, __) =>
-                            const SizedBox(height: TabangSpace.sm),
-                        itemBuilder: (context, i) =>
-                            _requestCard(context, requests[i]),
-                      ))
-              : (donors.isEmpty
-                    ? EmptyState(
-                        art: TabangArt.donors,
-                        title: 'No donors here',
-                        message: _selected == null
-                            ? 'No donor is currently listed for this chapter.'
-                            : 'No donor is listed in $_selected right now.',
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.all(TabangSpace.md),
-                        itemCount: donors.length,
-                        separatorBuilder: (_, __) =>
-                            const SizedBox(height: TabangSpace.sm),
-                        itemBuilder: (context, i) =>
-                            _donorCard(context, donors[i]),
-                      )),
+          child: switch (_paneTab) {
+            1 => MapFacilities(
+              pins: pins,
+              highlight: _selectedFacility,
+              focusKey: _facilityKey,
+              onTap: _openFacility,
+            ),
+            2 => MapDrives(
+              drives: drives,
+              highlight: _selectedDriveId,
+              focusKey: _driveKey,
+              onShow: (d) => setState(() => _focusDrive(d.id)),
+              onDetails: _openDrive,
+            ),
+            3 =>
+              requests.isEmpty
+                  ? EmptyState(
+                      art: TabangArt.requests,
+                      title: 'Nothing open',
+                      message: _selected == null
+                          ? 'No request needs staff action right now.'
+                          : 'No request needs staff action in $_selected.',
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(TabangSpace.md),
+                      itemCount: requests.length,
+                      separatorBuilder: (_, __) =>
+                          const SizedBox(height: TabangSpace.sm),
+                      itemBuilder: (context, i) =>
+                          _requestCard(context, requests[i]),
+                    ),
+            _ =>
+              donors.isEmpty
+                  ? EmptyState(
+                      art: TabangArt.donors,
+                      title: 'No donors here',
+                      message: _selected == null
+                          ? 'No donor is currently listed for this chapter.'
+                          : 'No donor is listed in $_selected right now.',
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(TabangSpace.md),
+                      itemCount: donors.length,
+                      separatorBuilder: (_, __) =>
+                          const SizedBox(height: TabangSpace.sm),
+                      itemBuilder: (context, i) =>
+                          _donorCard(context, donors[i]),
+                    ),
+          },
         ),
       ],
     );
@@ -832,8 +849,8 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-          icon: const Icon(Icons.badge_outlined, size: 16),
-          label: const Text('Record', style: TextStyle(fontSize: 12)),
+          icon: const Icon(Icons.badge_outlined, size: 17),
+          label: const Text('Record', style: TextStyle(fontSize: 13)),
         ),
         if (widget.onOpenMessages != null)
           TextButton.icon(
@@ -843,8 +860,8 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
               padding: const EdgeInsets.symmetric(horizontal: 8),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            icon: const Icon(Icons.forum_outlined, size: 16),
-            label: const Text('Message', style: TextStyle(fontSize: 12)),
+            icon: const Icon(Icons.forum_outlined, size: 17),
+            label: const Text('Message', style: TextStyle(fontSize: 13)),
           ),
       ],
     );
@@ -852,74 +869,41 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
 
   Widget _requestCard(BuildContext context, BloodRequest request) {
     final requester = _repo.userById(request.requesterId);
-    // Same compact action rhythm as the community map: the narrow side panel
-    // cannot take the default 48 px buttons, which wrapped each card into a
-    // ragged third row.
-    final textStyle = TextButton.styleFrom(
-      minimumSize: const Size(0, 30),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
-    final filledStyle = FilledButton.styleFrom(
-      minimumSize: const Size(0, 30),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
     return RequestListCard(
       request: request,
       requester: requester,
-      onTap: widget.onOpenRequests == null
-          ? () => _showRequestDetails(context, request)
-          : null,
-      actions: [
-        if (widget.user.role.canFulfillRequests) ...[
-          if (request.isAwaitingReview) ...[
-            TextButton(
-              onPressed: () => _reject(context, request),
-              style: textStyle,
-              child: const Text('Reject'),
-            ),
-            FilledButton(
-              onPressed: () => _verify(context, request),
-              style: filledStyle,
-              child: const Text('Verify'),
-            ),
-          ] else if (request.canBeRejected) ...[
-            TextButton(
-              onPressed: () => _reject(context, request),
-              style: textStyle,
-              child: const Text('Reject'),
-            ),
-            if (request.canBeFulfilled)
-              FilledButton(
-                onPressed: () => _fulfil(context, request),
-                style: filledStyle,
-                child: const Text('Mark fulfilled'),
-              )
-            else
-              TextButton(
-                onPressed: () => _showRequestDetails(context, request),
-                style: textStyle,
-                child: const Text('Awaiting donor'),
+      showPatientName: true,
+      onTap: () => _showRequestDetails(context, request),
+      onTapHint: 'View request details',
+      trailing: widget.onOpenRequests == null
+          ? null
+          : IconButton.filled(
+              key: ValueKey('operationsOpenRequest-${request.id}'),
+              tooltip: 'Open in Requests',
+              onPressed: () => widget.onOpenRequests!(request.id),
+              style: IconButton.styleFrom(
+                backgroundColor: context.isDark
+                    ? TabangColors.brandOnDark
+                    : TabangColors.crimson,
+                foregroundColor: context.isDark
+                    ? TabangColors.crimsonDark
+                    : Colors.white,
+                minimumSize: const Size.square(36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-          ],
-        ],
-        // Staff no longer pick donors: verification opens the request and the
-        // requester selects from the people who responded.
-        if (widget.onOpenRequests != null)
-          TextButton.icon(
-            onPressed: () => widget.onOpenRequests!(request.id),
-            style: textStyle,
-            icon: const Icon(Icons.arrow_forward, size: 15),
-            label: const Text('Open in Requests'),
-          ),
-      ],
+              icon: const Icon(Icons.arrow_forward_rounded, size: 22),
+            ),
+      actions: requestReviewActions(
+        context,
+        request,
+        canAct: widget.user.role.canFulfillRequests,
+        onReject: () => _reject(context, request),
+        onVerify: () => _verify(context, request),
+        onFulfil: () => _fulfil(context, request),
+      ),
     );
   }
-
-  // -------------------------------------------------------------- card bodies
-
-  // ----------------------------------------------------------------- actions
 
   /// Verification shows the actual attachments and confirms the booked slot.
   void _verify(BuildContext context, BloodRequest request) {
@@ -935,9 +919,13 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
     final selectedCount = responders
         .where((r) => r.status == ResponseStatus.selected)
         .length;
+    final requester = _repo.userById(request.requesterId);
+    final canReview =
+        widget.user.role.canFulfillRequests && request.canBeRejected;
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
         title: Text('Request ${request.id}'),
         content: SizedBox(
           width: 420,
@@ -945,7 +933,10 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Patient: ${request.patientAlias}'),
+              Text(
+                'Patient: ${request.staffPatientLabel}'
+                '${request.hasPatientName ? ' (ref. ${request.patientAlias})' : ''}',
+              ),
               Text(
                 'Need: ${request.bloodType.label} · '
                 '${request.component.label} · ${request.unitsNeeded} unit(s)',
@@ -989,13 +980,17 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
                 Text(
                   'Documents',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: dialogContext.textColor,
                   ),
                 ),
                 const SizedBox(height: 4),
-                RequestDocumentList(documents: request.documents, dense: true),
+                RequestDocumentList(
+                  documents: request.documents,
+                  dense: true,
+                  allowPrint: true,
+                ),
               ],
               if (request.assignedUnitIds.isNotEmpty)
                 Text('Held units: ${request.assignedUnitIds.join(', ')}'),
@@ -1013,7 +1008,7 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
                     children: [
                       Icon(
                         Icons.info_outline,
-                        size: 15,
+                        size: 16,
                         color: dialogContext.isDark
                             ? TabangColors.infoOnDark
                             : TabangColors.info,
@@ -1023,7 +1018,7 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
                         child: Text(
                           request.staffFulfilmentNote!,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             height: 1.45,
                             color: dialogContext.textColor,
                           ),
@@ -1042,44 +1037,35 @@ class _OperationsMapPageState extends State<OperationsMapPage> {
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () {
-              final requester = _repo.userById(request.requesterId);
-              if (requester != null) {
-                showUserRecordDialog(dialogContext, requester);
-              }
-            },
-            child: const Text('Requester details'),
+          RequestDialogActions(
+            width: 420,
+            onRequester: requester == null
+                ? null
+                : () => showUserRecordDialog(dialogContext, requester),
+            onReject: !canReview
+                ? null
+                : () {
+                    Navigator.pop(dialogContext);
+                    _reject(context, request);
+                  },
+            primary:
+                canReview &&
+                    (request.isAwaitingReview || request.canBeFulfilled)
+                ? FilledButton(
+                    onPressed: () {
+                      Navigator.pop(dialogContext);
+                      if (request.isAwaitingReview) {
+                        _verify(context, request);
+                      } else {
+                        _fulfil(context, request);
+                      }
+                    },
+                    child: Text(
+                      request.isAwaitingReview ? 'Verify' : 'Mark fulfilled',
+                    ),
+                  )
+                : null,
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-          if (widget.user.role.canFulfillRequests && request.canBeRejected) ...[
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                _reject(context, request);
-              },
-              child: const Text('Reject'),
-            ),
-            if (request.isAwaitingReview)
-              FilledButton(
-                onPressed: () {
-                  Navigator.pop(dialogContext);
-                  _verify(context, request);
-                },
-                child: const Text('Verify'),
-              )
-            else if (request.canBeFulfilled)
-              FilledButton(
-                onPressed: () {
-                  Navigator.pop(dialogContext);
-                  _fulfil(context, request);
-                },
-                child: const Text('Mark fulfilled'),
-              ),
-          ],
         ],
       ),
     );

@@ -107,11 +107,24 @@ class EligibilityEngine {
   /// Evaluate a donor against every eligibility rule.
   ///
   /// [now] is injectable so tests are deterministic.
+  // Remote public records carry a server decision per component so the
+  // directory never needs another donor's weight, birth date or history.
+  static final Map<String, List<String>> directory = {};
+
   static EligibilityResult evaluate(
     AppUser donor, {
     BloodComponent? component,
     DateTime? now,
   }) {
+    final publicDecision = directory[donor.id];
+    if (publicDecision != null) {
+      final ok = publicDecision.contains(component?.name ?? 'default');
+      return EligibilityResult(
+        isEligible: ok,
+        blocker: ok ? EligibilityBlocker.none : EligibilityBlocker.unavailable,
+        donorType: donor.bloodType,
+      );
+    }
     final today = now ?? DateTime.now();
 
     if (donor.status == AccountStatus.suspended) {

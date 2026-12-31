@@ -2,9 +2,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
+import '../core/pdf_export.dart';
 import '../core/repository.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'print_actions.dart';
 import 'tabang_dropdown.dart';
 
 /// Shared recipient request dialog.
@@ -36,30 +38,56 @@ String _urgencyBlurb(RequestUrgency urgency) {
 Future<void> showBloodRequestDialog(
   BuildContext context,
   AppUser user, {
+  BloodRequest? editing,
   BloodComponent? initialComponent,
   BloodType? initialBloodType,
+  // Only chapter staff may write the staff-visible patient name. A community
+  // requester edits the token and the request details; a blank field there
+  // must never clear a name staff already hold.
+  bool? showPatientNameField,
 }) async {
   final repo = TabangRepository.instance;
   final formKey = GlobalKey<FormState>();
-  final patientController = TextEditingController();
-  final unitsController = TextEditingController(text: '1');
-  final noteController = TextEditingController();
+  final canWritePatientName = showPatientNameField ?? user.role.isAdminSide;
+  final patientController = TextEditingController(text: editing?.patientAlias);
+  final patientNameController = TextEditingController(
+    text: canWritePatientName ? editing?.patientName : null,
+  );
+  final unitsController = TextEditingController(
+    text: editing?.unitsNeeded.toString() ?? '1',
+  );
+  final noteController = TextEditingController(text: editing?.note);
 
-  var bloodType = initialBloodType ?? user.bloodType ?? BloodType.oPos;
-  var component = initialComponent ?? BloodComponent.packedRbc;
-  var urgency = RequestUrgency.urgent;
+  var bloodType =
+      editing?.bloodType ??
+      initialBloodType ??
+      user.bloodType ??
+      BloodType.oPos;
+  var component =
+      editing?.component ?? initialComponent ?? BloodComponent.packedRbc;
+  var urgency = editing?.urgency ?? RequestUrgency.urgent;
   var barangay =
-      DigosBarangays.canonical(user.barangay) ?? DigosBarangays.all.first;
-  var hospital = DigosFacilities.names.first;
+      DigosBarangays.canonical(editing?.barangay ?? user.barangay) ??
+      DigosBarangays.all.first;
+  var hospital = DigosFacilities.names.contains(editing?.hospital)
+      ? editing!.hospital
+      : DigosFacilities.names.first;
 
   // Actual files attached by the requester, keyed by document kind. Nothing
   // is pre-ticked: a checkbox is not evidence, so every required document
   // starts empty and submission waits for the real upload.
-  final documents = <String, RequestDocument>{};
-  var postToDonors = true;
+  final documents = <String, RequestDocument>{
+    if (editing != null)
+      for (final d in editing.documents) d.kind: d,
+  };
+  var postToDonors = editing?.postToDonorNetwork ?? true;
 
   final slots = repo.bloodBankSlots(days: 14);
-  DateTime? scheduledFor = slots.isEmpty ? null : slots.first;
+  DateTime? scheduledFor = slots.contains(editing?.scheduledFor)
+      ? editing!.scheduledFor
+      : slots.isEmpty
+      ? null
+      : slots.first;
 
   await showDialog<void>(
     context: context,
@@ -154,9 +182,14 @@ Future<void> showBloodRequestDialog(
         void submit() {
           if (!formKey.currentState!.validate()) return;
           if (!canSubmit) return;
+          final rawPatientName = patientNameController.text.trim();
           final created = repo.addRequest(
+            editId: editing?.id,
             requesterId: user.id,
             patientAlias: patientController.text.trim(),
+            patientName: canWritePatientName
+                ? (rawPatientName.isEmpty ? null : rawPatientName)
+                : null,
             bloodType: bloodType,
             component: component,
             unitsNeeded: int.parse(unitsController.text.trim()),
@@ -188,17 +221,142 @@ Future<void> showBloodRequestDialog(
           ScaffoldMessenger.of(context).showSnackBar(
             TabangSnackBar(
               content: Text(
-                'Request ${created.id} submitted. Chapter staff will verify '
+                'Request ${created.id} ${editing == null ? 'submitted' : 'updated'}. Chapter staff will verify '
                 'the documents before it is posted.',
               ),
             ),
           );
         }
 
+        // Requester copy of the form, mirroring the backend's draft PDF: it
+        // is a working draft, clearly marked as not a confirmation of release,
+        // and stays preview-only until the required details and attachments
+        // are present.
+        List<TabangPdfField> draftPdfFields() {
+          final attachmentSummary = documents.values
+              .map((entry) => '${entry.kind}: ${entry.fileName}')
+              .join('\n');
+          return [
+            TabangPdfField('Requester', user.fullName),
+            TabangPdfField('Contact number', user.phone),
+            TabangPdfField('Patient reference', patientController.text),
+            TabangPdfField('Participating facility', hospital),
+            TabangPdfField('Barangay', barangay),
+            TabangPdfField('Blood type', bloodType.label),
+            TabangPdfField('Component', component.label),
+            TabangPdfField('Units requested', unitsNeeded.toString()),
+            TabangPdfField('Urgency', urgency.label),
+            TabangPdfField(
+              'Booked slot',
+              scheduledFor == null ? '' : formatDateTime(scheduledFor!),
+            ),
+            TabangPdfField(
+              'Post to donor network',
+              postToDonors ? 'Yes' : 'No',
+            ),
+            TabangPdfField(
+              'Compatible units seen at print time',
+              availableUnits.toString(),
+            ),
+            TabangPdfField(
+              'Clinical note',
+              noteController.text.trim(),
+              requiredForExport: false,
+            ),
+            TabangPdfField('Attached documents', attachmentSummary),
+            for (final requiredDocument in RequestDocuments.required)
+              TabangPdfField(
+                requiredDocument,
+                documents[requiredDocument]?.hasPreview == true
+                    ? 'Attached: ${documents[requiredDocument]!.fileName}'
+                    : '',
+              ),
+          ];
+        }
+
+        final missingDraftFields = missingRequiredTabangPdfFields(
+          draftPdfFields(),
+        );
+        final canExportDraftPdf = missingDraftFields.isEmpty;
+
+        // AlertDialog caps its width at the screen minus insets, so a fixed
+        // 480 px box clipped long labels on phones. Size to whatever is left
+        // after the dialog insets and inner padding instead.
+        final screenWidth = MediaQuery.sizeOf(dialogContext).width;
+        final contentWidth = (screenWidth - 32 - 40).clamp(240.0, 480.0);
+        final accent = dialogContext.isDark
+            ? const Color(0xFFFFB4A8)
+            : TabangColors.crimson;
+        final stockTone = hasStock
+            ? TabangColors.success
+            : TabangColors.warning;
+
         return AlertDialog(
-          title: const Text('Post a blood request'),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+          contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+          title: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: accent.withValues(
+                    alpha: dialogContext.isDark ? 0.2 : 0.1,
+                  ),
+                  borderRadius: BorderRadius.circular(TabangRadius.sm),
+                ),
+                child: Icon(
+                  editing == null
+                      ? Icons.bloodtype_outlined
+                      : Icons.edit_note_rounded,
+                  size: 23,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(width: TabangSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Text(
+                        editing == null
+                            ? 'Post a blood request'
+                            : 'Update request',
+                        style: TextStyle(
+                          fontSize: 19,
+                          height: 1.25,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
+                          color: dialogContext.textColor,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Chapter staff verify the documents before it is posted.',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.4,
+                        fontWeight: FontWeight.w500,
+                        color: dialogContext.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           content: SizedBox(
-            width: 480,
+            width: contentWidth,
             child: Form(
               key: formKey,
               child: SingleChildScrollView(
@@ -206,11 +364,38 @@ Future<void> showBloodRequestDialog(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const _RequestFormSection(
+                      icon: Icons.description_outlined,
+                      title: 'Request details',
+                      subtitle:
+                          'Who the request is for and what the blood bank '
+                          'should prepare.',
+                    ),
+                    const SizedBox(height: TabangSpace.md),
+                    // Staff work from the patient's name; the tokenized
+                    // reference is kept beside it as the extra look-up key
+                    // for the public donor board, which never shows the name.
+                    if (canWritePatientName) ...[
+                      TextFormField(
+                        controller: patientNameController,
+                        textCapitalization: TextCapitalization.words,
+                        maxLength: BloodRequest.maxPatientNameLength,
+                        decoration: const InputDecoration(
+                          labelText: 'Patient name',
+                          helperText:
+                              'Shown to chapter staff only. The public board '
+                              'shows the reference, never this name.',
+                          counterText: '',
+                        ),
+                      ),
+                      const SizedBox(height: TabangSpace.md),
+                    ],
                     TextFormField(
                       controller: patientController,
                       decoration: const InputDecoration(
                         labelText: 'Patient reference',
-                        helperText: 'Use a token, not the real patient name',
+                        helperText:
+                            'Extra look-up reference staff quote with the name',
                       ),
                       validator: (v) => (v == null || v.trim().isEmpty)
                           ? 'Enter a patient reference'
@@ -277,59 +462,50 @@ Future<void> showBloodRequestDialog(
                       ],
                     ),
                     const SizedBox(height: TabangSpace.md),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TabangDropdown<BloodComponent>(
-                            initialValue: component,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Component',
+                    // Component and urgency each take the full row: half a
+                    // phone dialog was too narrow for labels like
+                    // "Packed red blood cells".
+                    TabangDropdown<BloodComponent>(
+                      initialValue: component,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Component'),
+                      items: BloodComponent.values
+                          .map(
+                            (c) => DropdownMenuItem(
+                              value: c,
+                              child: Text(
+                                c.label,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            items: BloodComponent.values
-                                .map(
-                                  (c) => DropdownMenuItem(
-                                    value: c,
-                                    child: Text(
-                                      c.label,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) => setDialogState(
-                              () => component = v ?? component,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: TabangSpace.md),
-                        Expanded(
-                          child: TabangDropdown<RequestUrgency>(
-                            initialValue: urgency,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Urgency',
-                            ),
-                            items: RequestUrgency.values
-                                .map(
-                                  (u) => DropdownMenuItem(
-                                    value: u,
-                                    child: Text(u.label),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) =>
-                                setDialogState(() => urgency = v ?? urgency),
-                          ),
-                        ),
-                      ],
+                          )
+                          .toList(),
+                      onChanged: (v) =>
+                          setDialogState(() => component = v ?? component),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: TabangSpace.md),
+                    TabangDropdown<RequestUrgency>(
+                      initialValue: urgency,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Urgency'),
+                      items: RequestUrgency.values
+                          .map(
+                            (u) => DropdownMenuItem(
+                              value: u,
+                              child: Text(u.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) =>
+                          setDialogState(() => urgency = v ?? urgency),
+                    ),
+                    const SizedBox(height: TabangSpace.sm),
                     Text(
                       _urgencyBlurb(urgency),
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 13.5,
                         height: 1.45,
+                        fontWeight: FontWeight.w500,
                         color: dialogContext.textMuted,
                       ),
                     ),
@@ -346,27 +522,16 @@ Future<void> showBloodRequestDialog(
                       onChanged: (v) =>
                           setDialogState(() => barangay = v ?? barangay),
                     ),
-                    const SizedBox(height: TabangSpace.lg),
-                    Text(
-                      'Required documents',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: dialogContext.textColor,
-                      ),
+                    const SizedBox(height: TabangSpace.xl),
+                    const _RequestFormSection(
+                      icon: Icons.attach_file_rounded,
+                      title: 'Required documents',
+                      subtitle:
+                          'Attach the actual files — PDF or photo, up to 8 MB '
+                          'each. Chapter staff check these before the request '
+                          'reaches the blood bank or the donor network.',
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Attach the actual files — PDF or photo, up to 8 MB each. '
-                      'Chapter staff check these before the request reaches the '
-                      'blood bank or the donor network.',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.45,
-                        color: dialogContext.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: TabangSpace.sm),
+                    const SizedBox(height: TabangSpace.md),
                     for (final document in RequestDocuments.all)
                       _DocumentUploadTile(
                         kind: document,
@@ -377,39 +542,53 @@ Future<void> showBloodRequestDialog(
                             setDialogState(() => documents.remove(document)),
                       ),
                     if (!hasRequiredDocuments)
-                      const Text(
-                        'Attach all three required files before submitting.',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: TabangColors.danger,
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Padding(
+                              padding: EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.error_outline_rounded,
+                                size: 16,
+                                color: TabangColors.danger,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Attach all three required files before '
+                                'submitting.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  height: 1.4,
+                                  fontWeight: FontWeight.w600,
+                                  color: dialogContext.isDark
+                                      ? const Color(0xFFFFB4AB)
+                                      : TabangColors.danger,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    const SizedBox(height: TabangSpace.lg),
-                    Text(
-                      'Blood-bank schedule',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: dialogContext.textColor,
-                      ),
+                    const SizedBox(height: TabangSpace.xl),
+                    const _RequestFormSection(
+                      icon: Icons.event_available_outlined,
+                      title: 'Blood-bank schedule',
+                      subtitle:
+                          'Slots follow the chapter schedule: Mon–Fri '
+                          '8–11 AM and 1–3 PM, Sat 8–11 AM. Staff can adjust '
+                          'the slot when they verify the request.',
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Slots follow the chapter schedule: Mon–Fri '
-                      '8–11 AM and 1–3 PM, Sat 8–11 AM. Staff can adjust the '
-                      'slot when they verify the request.',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.45,
-                        color: dialogContext.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: TabangSpace.sm),
+                    const SizedBox(height: TabangSpace.md),
                     if (slotDays.isEmpty)
                       const Text(
                         'No published slots are open right now.',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
                           color: TabangColors.danger,
                         ),
                       )
@@ -500,12 +679,10 @@ Future<void> showBloodRequestDialog(
                       ),
                     const SizedBox(height: TabangSpace.lg),
                     Container(
-                      padding: const EdgeInsets.all(TabangSpace.sm),
+                      padding: const EdgeInsets.all(TabangSpace.md),
                       decoration: BoxDecoration(
-                        color: hasStock
-                            ? TabangColors.success.withValues(alpha: 0.08)
-                            : TabangColors.warning.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(TabangRadius.xs),
+                        color: stockTone.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(TabangRadius.sm),
                       ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -514,10 +691,8 @@ Future<void> showBloodRequestDialog(
                             hasStock
                                 ? Icons.inventory_2_outlined
                                 : Icons.people_outline,
-                            size: 15,
-                            color: hasStock
-                                ? TabangColors.success
-                                : TabangColors.warning,
+                            size: 19,
+                            color: stockTone,
                           ),
                           const SizedBox(width: TabangSpace.sm),
                           Expanded(
@@ -532,9 +707,11 @@ Future<void> showBloodRequestDialog(
                                         '${component.label.toLowerCase()} stock '
                                         'right now. The request must be posted '
                                         'to the donor network.',
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                height: 1.5,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.45,
+                                fontWeight: FontWeight.w500,
+                                color: dialogContext.textColor,
                               ),
                             ),
                           ),
@@ -542,12 +719,13 @@ Future<void> showBloodRequestDialog(
                       ),
                     ),
                     if (hasStock && availableUnits < unitsNeeded) ...[
-                      const SizedBox(height: TabangSpace.xs),
+                      const SizedBox(height: TabangSpace.sm),
                       Text(
                         'Only $availableUnits of $unitsNeeded requested units '
-                        'are in stock; the donor network can cover the rest.',
+                        'are in stock. Donors can help cover the rest.',
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 13,
+                          height: 1.4,
                           color: dialogContext.textMuted,
                         ),
                       ),
@@ -562,13 +740,20 @@ Future<void> showBloodRequestDialog(
                           setDialogState(() => postToDonors = value ?? false),
                       title: const Text(
                         'Post to the donor network too',
-                        style: TextStyle(fontSize: 12.5),
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                      subtitle: const Text(
+                      subtitle: Text(
                         'If the blood bank cannot cover it, eligible donors '
                         'can offer to donate. Turn this off for a blood-bank '
                         'request only.',
-                        style: TextStyle(fontSize: 10.5),
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: dialogContext.textMuted,
+                        ),
                       ),
                     ),
                     const SizedBox(height: TabangSpace.md),
@@ -585,14 +770,49 @@ Future<void> showBloodRequestDialog(
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton.icon(
-              onPressed: canSubmit ? submit : null,
-              icon: const Icon(Icons.fact_check_outlined, size: 16),
-              label: const Text('Submit for verification'),
+            SizedBox(
+              width: double.infinity,
+              child: TabangDialogActions(
+                leading: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+                trailing: [
+                  Tooltip(
+                    message: canExportDraftPdf
+                        ? 'All required request details and attachments are present.'
+                        : 'Missing information: ${missingDraftFields.join(', ')}. Preview only.',
+                    child: TextButton.icon(
+                      onPressed: () => printOrPreviewTabangForm(
+                        dialogContext,
+                        title: 'Blood request form',
+                        subtitle: 'Requester copy · Draft only · Not a confirmation of release',
+                        fields: draftPdfFields(),
+                        fileName: 'tabang-blood-request-draft.pdf',
+                        previewTitle: 'Blood request preview',
+                      ),
+                      icon: Icon(
+                        canExportDraftPdf
+                            ? Icons.picture_as_pdf_outlined
+                            : Icons.visibility_outlined,
+                        size: 18,
+                      ),
+                      label: Text(canExportDraftPdf ? 'Print' : 'Preview only'),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: canSubmit ? submit : null,
+                    icon: const Icon(Icons.fact_check_outlined, size: 18),
+                    label: Text(
+                      editing == null
+                          ? 'Submit for verification'
+                          : 'Save changes',
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         );
@@ -600,6 +820,7 @@ Future<void> showBloodRequestDialog(
     ),
   );
   patientController.dispose();
+  patientNameController.dispose();
   unitsController.dispose();
   noteController.dispose();
 }
@@ -629,48 +850,53 @@ class _DocumentUploadTile extends StatelessWidget {
     final attached = document?.hasFile ?? false;
     final isImage = attached && _isImageName(document!.fileName);
 
+    final dark = context.isDark;
+    final success = dark ? const Color(0xFF6FCF97) : TabangColors.success;
     return Container(
-      margin: const EdgeInsets.only(bottom: TabangSpace.xs),
-      padding: const EdgeInsets.symmetric(
-        horizontal: TabangSpace.sm,
-        vertical: 7,
-      ),
+      margin: const EdgeInsets.only(bottom: TabangSpace.sm),
+      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
       decoration: BoxDecoration(
         color: attached
-            ? TabangColors.success.withValues(alpha: 0.06)
-            : Colors.transparent,
+            ? success.withValues(alpha: dark ? 0.14 : 0.08)
+            : context.surfaceAlt.withValues(alpha: dark ? 0.7 : 0.6),
         border: Border.all(
-          color: attached
-              ? TabangColors.success.withValues(alpha: 0.45)
-              : context.border,
+          color: attached ? success.withValues(alpha: 0.55) : context.border,
         ),
-        borderRadius: BorderRadius.circular(TabangRadius.xs),
+        borderRadius: BorderRadius.circular(TabangRadius.sm),
       ),
       child: Row(
         children: [
-          if (isImage)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: Image.memory(
-                document.bytes!,
-                width: 34,
-                height: 34,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Icon(
-                  Icons.broken_image_outlined,
-                  size: 18,
-                  color: context.textMuted,
-                ),
-              ),
-            )
-          else
-            Icon(
-              attached
-                  ? Icons.description_outlined
-                  : Icons.upload_file_outlined,
-              size: 18,
-              color: attached ? TabangColors.success : context.textMuted,
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: attached
+                  ? success.withValues(alpha: 0.16)
+                  : context.surface,
+              borderRadius: BorderRadius.circular(TabangRadius.xs),
             ),
+            clipBehavior: Clip.antiAlias,
+            child: isImage
+                ? Image.memory(
+                    document.bytes!,
+                    width: 36,
+                    height: 36,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Icon(
+                      Icons.broken_image_outlined,
+                      size: 19,
+                      color: context.textMuted,
+                    ),
+                  )
+                : Icon(
+                    attached
+                        ? Icons.description_outlined
+                        : Icons.upload_file_outlined,
+                    size: 19,
+                    color: attached ? success : context.textMuted,
+                  ),
+          ),
           const SizedBox(width: TabangSpace.sm),
           Expanded(
             child: Column(
@@ -678,12 +904,14 @@ class _DocumentUploadTile extends StatelessWidget {
               children: [
                 Text(
                   kind,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w700,
+                    color: context.textColor,
                   ),
                 ),
-                const SizedBox(height: 1),
+                const SizedBox(height: 2),
                 Text(
                   attached
                       ? '${document!.fileName}'
@@ -694,8 +922,10 @@ class _DocumentUploadTile extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 10.5,
-                    color: attached ? TabangColors.success : context.textMuted,
+                    fontSize: 12.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                    color: attached ? success : context.textMuted,
                   ),
                 ),
               ],
@@ -706,21 +936,85 @@ class _DocumentUploadTile extends StatelessWidget {
               tooltip: 'Remove attachment',
               visualDensity: VisualDensity.compact,
               onPressed: onRemove,
-              icon: const Icon(Icons.close, size: 16),
+              icon: const Icon(Icons.close, size: 18),
             ),
+          const SizedBox(width: 2),
           TextButton(
             onPressed: onPick,
             style: TextButton.styleFrom(
+              minimumSize: const Size(0, 38),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
             child: Text(
               attached ? 'Replace' : 'Attach',
-              style: const TextStyle(fontSize: 11.5),
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Small heading that opens a group inside the blood request form.
+class _RequestFormSection extends StatelessWidget {
+  const _RequestFormSection({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = context.isDark
+        ? const Color(0xFFFFB4A8)
+        : TabangColors.crimson;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 30,
+          height: 30,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: context.isDark ? 0.2 : 0.1),
+            borderRadius: BorderRadius.circular(TabangRadius.xs),
+          ),
+          child: Icon(icon, size: 18, color: accent),
+        ),
+        const SizedBox(width: TabangSpace.sm),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  height: 1.3,
+                  fontWeight: FontWeight.w800,
+                  color: context.textColor,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.45,
+                  fontWeight: FontWeight.w500,
+                  color: context.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

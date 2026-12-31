@@ -14,17 +14,23 @@ import '../../widgets/tabang_dropdown.dart';
 /// Guides, FAQ and About TABANG.
 ///
 /// Three distinct jobs, three tabs:
-///  * **Guides** are task-based walkthroughs for donating, requesting,
+///  * Guides are task-based walkthroughs for donating, requesting,
 ///    messaging, Discover, profile setup and settings.
-///  * **FAQ** keeps the short reference answers aligned with the rules the app
+///  * FAQ keeps the short reference answers aligned with the rules the app
 ///    actually enforces.
-///  * **About** is the platform summary, with SDG alignment and per-image
+///  * About is the platform summary, with SDG alignment and per-image
 ///    credits as supporting content rather than the headline.
 class AboutHelpPage extends StatefulWidget {
-  const AboutHelpPage({super.key, this.onOpenMessages});
+  const AboutHelpPage({super.key, this.onOpenMessages, this.onReplayTutorials});
 
   /// Opens the Messages tab, where the chapter support thread lives.
   final VoidCallback? onOpenMessages;
+
+  /// Called when the reader replays the welcome guide and presses "Start
+  /// exploring". The shell closes this page, turns the first-visit tab tips
+  /// back on and lands on Home so the tutorials run again. Not called when
+  /// the guide is skipped or dismissed.
+  final VoidCallback? onReplayTutorials;
 
   @override
   State<AboutHelpPage> createState() => _AboutHelpPageState();
@@ -36,7 +42,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
 
   int _tab = 0;
   String _query = '';
-  String? _openCategory;
+  String? _openCategory = _categories.first.title;
   String? _openGuide;
 
   AppUser? get _user => _repo.currentUser;
@@ -98,9 +104,9 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
       summary:
           'Find announcements, donation drives and short educational guides.',
       steps: [
-        'Start with the four quick actions: Request or donate, Find donation sites, Messages, and Quick guide.',
-        'Use the search field for a symptom, topic or drive. Results update as you type.',
-        'Browse categories for donation tips, eligibility, drives and stories. Each category is a horizontal rail you can scroll.',
+        'Start with the quick actions: Request blood (or View blood requests as a donor), Find a donor, and Find a drive.',
+        'Use the search bar at the top of Home ("Search updates and tips") for a symptom, topic or drive. Results update as you type.',
+        'Swipe the featured cards or use the arrows to browse highlights and stories, then scroll the rails for donation tips, eligibility, drives and announcements.',
         'Open a blood drive for its venue, schedule and expected donors, then book an appointment if you want a screening slot.',
         'Open any card to read the article, see its safety note and view the exact image credit under the photo.',
       ],
@@ -129,7 +135,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
       icon: Icons.settings_outlined,
       summary: 'Theme, notification summaries, privacy and safe-area layout.',
       steps: [
-        'Open Settings from the account menu or the desktop rail. Light is the default; Dark applies immediately.',
+        'Open Settings from the account menu or the desktop rail. Light is the default. Choose Dark to switch immediately.',
         'Dark mode keeps secondary text readable instead of simply inverting the palette.',
         'Notification switches choose which updates appear in your Home summary.',
         'Donors can hide from the directory and hide their barangay without changing their account status.',
@@ -166,7 +172,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
           'Why is my real name hidden?',
           'Under RA 10173, health information is sensitive personal data. '
               'TABANG shows aliases in the directory and in chat. A participant '
-              'can request an identity reveal; real names and contact details '
+              'can ask to share identities. Real names and contact details '
               'appear only after the other participant accepts. Declining or '
               'ignoring the request leaves both parties anonymous.',
         ),
@@ -208,10 +214,10 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
               'network?',
           'When a recipient creates a request, the dialog checks the public '
               'inventory for compatible units of the selected component. If '
-              'stock exists, the recipient can submit the request to the blood '
-              'bank for staff processing or post it to the donor network. If '
-              'no compatible stock exists, the only route offered is the donor '
-              'network.',
+              'stock exists, the recipient can submit the request to the '
+              'blood bank for staff processing or post it to the donor '
+              'network. If no compatible stock exists, the only route '
+              'offered is the donor network.',
         ),
         _Faq(
           'How do urgent blood request notifications work?',
@@ -223,7 +229,8 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         ),
         _Faq(
           'What details are required when creating a request?',
-          'A patient reference (a token, not the real name), a participating '
+          'The patient\'s name (seen only by chapter staff), a patient '
+              'reference token for the public board, a participating '
               'facility, blood type, component, number of units, barangay, '
               'urgency level and an optional clinical note.',
         ),
@@ -239,8 +246,8 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
           'What does "compatible donors available" mean?',
           'It is the count of donors whose ABO/Rh type can safely give the '
               'requested component and who are not in cooldown or otherwise '
-              'ineligible. Red cells use the standard ABO/Rh table; plasma uses '
-              'the reverse ABO rule. O- is the universal red-cell donor; AB+ is '
+              'ineligible. Red cells use the standard ABO/Rh table. Plasma uses '
+              'the reverse ABO rule. O- is the universal red-cell donor. AB+ is '
               'the universal red-cell recipient.',
         ),
       ],
@@ -273,10 +280,11 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         ),
         _Faq(
           'Can I reserve a blood unit from the public inventory?',
-          'You can place a hold on a usable unit from Blood Bank. A hold is '
-              'not a transfusion order: chapter staff still cross-match and '
-              'confirm release, and holds expire with the unit. Selecting a bag '
-              'never bypasses clinical screening.',
+          'You can request a specific unit from Blood Bank, but selecting it '
+              'does not order blood. Chapter staff review your request and may '
+              'place a hold on a matching bag to save it for you until the bag '
+              'expires. They still cross-match the unit and complete screening '
+              'before releasing it.',
         ),
       ],
     ),
@@ -299,7 +307,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         ),
         _Faq(
           'Where do the photos in the app come from?',
-          'Every photograph is bundled with the app, so TABANG works offline '
+          'The original photographs are bundled with the app and available offline '
               'and never contacts a third-party image service at runtime. The '
               'photos are public-domain or CC0 images from Wikimedia Commons, '
               'cropped and graded for the interface. Each image carries its own '
@@ -309,17 +317,29 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         _Faq(
           'What is TABANG an acronym for?',
           'Transfusion Access, Blood Availability and Network Guidance. Some '
-              'pages in the source paper shorten the last word to "Analytics"; '
-              'this build follows the official title on the cover and '
+              'pages in the source paper shorten the last word to "Analytics". '
+              'This build follows the official title on the cover and '
               'acknowledgement pages.',
         ),
         _Faq(
-          'What is not implemented in this build?',
-          'Google OAuth, the Supabase/PostgreSQL backend, voice calls, '
-              'profile-picture upload, push notifications and multi-facility '
-              'stock are documented gaps. The prototype uses simulated data and '
-              'does not connect to PRC, hospital or EHR systems. See the README '
-              'for the full alignment matrix.',
+          'Which areas does TABANG cover?',
+          'Only Digos City, Davao del Sur. The map covers its 26 barangays. Stock and requests are simulated for the study.',
+        ),
+        _Faq(
+          'Why is my request missing from the map?',
+          'Check its status in Requests. Staff review your documents first. Only verified donor-network requests appear on the map. Clear the blood type and barangay filters to see all matches.',
+        ),
+        _Faq(
+          'Who can see my profile picture?',
+          'People who see your nickname may also see your picture. Choose a built-in avatar to stay anonymous. You can change it in Profile.',
+        ),
+        _Faq(
+          'How do I print a report or form?',
+          'In Statistics, staff choose Print report to export the stock '
+              'summary, inventory ledger or request queue. Individual blood '
+              'units, requests, booked slots and member profiles can also be '
+              'printed as confidential PDF forms with a barcode — open the '
+              'record and choose Print.',
         ),
       ],
     ),
@@ -402,17 +422,17 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
             segments: const [
               ButtonSegment(
                 value: 0,
-                icon: Icon(Icons.menu_book_outlined, size: 16),
+                icon: Icon(Icons.menu_book_outlined, size: 17),
                 label: Text('Guides'),
               ),
               ButtonSegment(
                 value: 1,
-                icon: Icon(Icons.quiz_outlined, size: 16),
+                icon: Icon(Icons.quiz_outlined, size: 17),
                 label: Text('FAQ'),
               ),
               ButtonSegment(
                 value: 2,
-                icon: Icon(Icons.info_outline, size: 16),
+                icon: Icon(Icons.info_outline, size: 17),
                 label: Text('About'),
               ),
             ],
@@ -428,36 +448,232 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
 
           if (_tab != 2) ...[
             SizedBox(
-              width: context.isPhone ? double.infinity : 420,
-              child: TextField(
-                controller: _search,
-                onChanged: (v) => setState(() => _query = v),
-                style: const TextStyle(fontSize: 12.5),
-                decoration: InputDecoration(
-                  hintText: _tab == 0 ? 'Search guides' : 'Search help topics',
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search, size: 17),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          icon: const Icon(Icons.close, size: 15),
-                          onPressed: () {
-                            _search.clear();
-                            setState(() => _query = '');
-                          },
-                        ),
-                ),
-              ),
+              width: context.isPhone ? double.infinity : 460,
+              child: _buildSearchField(context),
             ),
             const SizedBox(height: TabangSpace.lg),
           ],
 
-          if (_tab == 0)
-            _buildGuides(context, user)
-          else if (_tab == 1)
+          if (_tab == 0) ...[
+            _buildGuides(context, user),
+          ] else if (_tab == 1)
             _buildFaqs(context)
           else
             _buildAbout(context),
+        ],
+      ),
+    );
+  }
+
+  /// Rounded, clearly filled search field that matches the Home search bar,
+  /// so it reads as an input instead of a thin grey underline.
+  Widget _buildSearchField(BuildContext context) {
+    final dark = context.isDark;
+    final accent = dark ? TabangColors.brandOnDark : TabangColors.crimson;
+    final fill = dark ? const Color(0xFF3A2422) : const Color(0xFFF8E1E3);
+    final borderColor = dark
+        ? TabangColors.brandOnDark.withValues(alpha: 0.6)
+        : TabangColors.crimson.withValues(alpha: 0.55);
+    final radius = BorderRadius.circular(TabangRadius.pill);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: TabangColors.crimsonDark.withValues(alpha: dark ? 0.3 : 0.1),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: TextField(
+        controller: _search,
+        onChanged: (v) => setState(() => _query = v),
+        textInputAction: TextInputAction.search,
+        cursorColor: accent,
+        style: TextStyle(
+          fontSize: 15.5,
+          fontWeight: FontWeight.w600,
+          color: context.textColor,
+        ),
+        decoration: InputDecoration(
+          hintText: _tab == 0 ? 'Search guides' : 'Search help topics',
+          hintStyle: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: dark ? const Color(0xFFE4C9C4) : const Color(0xFF7A3A36),
+          ),
+          isDense: true,
+          filled: true,
+          fillColor: fill,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 14,
+          ),
+          prefixIcon: Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Icon(Icons.search_rounded, size: 22, color: accent),
+          ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 44,
+            minHeight: 48,
+          ),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear search',
+                  icon: Icon(Icons.close_rounded, size: 19, color: accent),
+                  onPressed: () {
+                    _search.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: radius,
+            borderSide: BorderSide(color: borderColor, width: 1.6),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: radius,
+            borderSide: BorderSide(color: accent, width: 2.2),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Tutorials are replayed on request from here. They show as small pointing
+  /// bubbles on first visit; this card and the welcome guide at account setup
+  /// are the only places a tutorial opens as a popup.
+  Widget _buildTabTips(BuildContext context, AppUser user) {
+    final tours = <TabTour>[];
+    for (final key in tabTourKeysFor(user)) {
+      final tour = tabTourFor(user, key);
+      if (tour != null) tours.add(tour);
+    }
+    if (tours.isEmpty) return const SizedBox.shrink();
+    final accent = context.isDark
+        ? TabangColors.brandOnDark
+        : TabangColors.crimson;
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.tips_and_updates_outlined, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Tutorials',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: context.textColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            'What each tab is for and what to do there. Open one any time.',
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.45,
+              color: context.textMuted,
+            ),
+          ),
+          const SizedBox(height: TabangSpace.md),
+          Wrap(
+            spacing: TabangSpace.sm,
+            runSpacing: TabangSpace.sm,
+            children: [
+              for (final tour in tours)
+                OutlinedButton.icon(
+                  key: ValueKey('tabTipOpen-${tour.title}'),
+                  onPressed: () => showTabTourDialog(context, tour),
+                  icon: Icon(tour.icon, size: 17),
+                  label: Text(tour.title),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The calm card at the top of Guides: one title, one sentence and the
+  /// button that reopens the welcome walkthrough. The old gradient banner with
+  /// a second prompt row and two buttons read as a cluttered advertisement.
+  Widget _buildStartCard(BuildContext context, AppUser? user) {
+    final accent = context.isDark
+        ? TabangColors.brandOnDark
+        : TabangColors.crimson;
+    final steps = user == null ? 0 : guideStepsFor(user).length;
+    return SurfaceCard(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: context.isDark
+                  ? TabangColors.crimson.withValues(alpha: 0.2)
+                  : TabangColors.crimsonSoft,
+              borderRadius: BorderRadius.circular(TabangRadius.sm),
+            ),
+            child: Icon(Icons.school_outlined, size: 22, color: accent),
+          ),
+          const SizedBox(width: TabangSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Welcome guide',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: context.textColor,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  steps > 0
+                      ? 'New here? A short tour of the $steps things to know '
+                            'before you start.'
+                      : 'New here? A short tour of the things to know before '
+                            'you start.',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.45,
+                    color: context.textMuted,
+                  ),
+                ),
+                const SizedBox(height: TabangSpace.md),
+                FilledButton.tonalIcon(
+                  key: const ValueKey('openWelcomeGuide'),
+                  onPressed: user == null
+                      ? null
+                      : () async {
+                          // Only "Start exploring" starts the tour again;
+                          // skipping or dismissing the guide stays on this
+                          // page.
+                          final start = await showWelcomeGuide(
+                            context,
+                            user,
+                            markSeen: false,
+                          );
+                          if (start) widget.onReplayTutorials?.call();
+                        },
+                  icon: const Icon(Icons.play_circle_outline, size: 17),
+                  label: const Text('Open welcome guide'),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -471,91 +687,9 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_query.isEmpty) ...[
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(TabangSpace.lg),
-            decoration: BoxDecoration(
-              gradient: TabangGradients.forContext(context),
-              borderRadius: BorderRadius.circular(TabangRadius.md),
-              border: Border.all(
-                color: TabangColors.crimson.withValues(alpha: 0.2),
-              ),
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final compact = constraints.maxWidth < 620;
-                final copy = Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: TabangColors.crimson,
-                        borderRadius: BorderRadius.circular(TabangRadius.sm),
-                      ),
-                      child: const Icon(
-                        Icons.school_outlined,
-                        size: 20,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(width: TabangSpace.md),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'New here?',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: context.textColor,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Start with the three things that matter, then '
-                            'come back to a task guide when you need it.',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              height: 1.5,
-                              color: context.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-                final action = FilledButton.tonalIcon(
-                  onPressed: user == null
-                      ? null
-                      : () => showWelcomeGuide(context, user, markSeen: false),
-                  icon: const Icon(Icons.play_circle_outline, size: 16),
-                  label: const Text('Open welcome guide'),
-                );
-                if (compact) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      copy,
-                      const SizedBox(height: TabangSpace.md),
-                      action,
-                    ],
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(child: copy),
-                    const SizedBox(width: TabangSpace.lg),
-                    action,
-                  ],
-                );
-              },
-            ),
-          ),
+          _buildStartCard(context, user),
+          const SizedBox(height: TabangSpace.md),
+          if (user != null) _buildTabTips(context, user),
           const SizedBox(height: TabangSpace.xl),
         ],
         if (guides.isEmpty)
@@ -610,16 +744,17 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                           Text(
                             guide.title,
                             style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w800,
                               color: context.textColor,
                             ),
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
                             guide.summary,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
                               height: 1.45,
                               color: context.textMuted,
                             ),
@@ -673,7 +808,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                               children: [
                                 const Icon(
                                   Icons.tips_and_updates_outlined,
-                                  size: 15,
+                                  size: 16,
                                   color: TabangColors.gold,
                                 ),
                                 const SizedBox(width: TabangSpace.sm),
@@ -681,8 +816,9 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                                   child: Text(
                                     guide.tip,
                                     style: TextStyle(
-                                      fontSize: 11.5,
+                                      fontSize: 13.5,
                                       height: 1.55,
+                                      fontWeight: FontWeight.w500,
                                       color: context.textColor,
                                     ),
                                   ),
@@ -701,42 +837,58 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
     );
   }
 
+  /// One instruction per rounded tile with a filled step badge, so the eye
+  /// can count and follow the steps instead of reading a wall of text.
   Widget _stepRow(BuildContext context, int number, String text) {
+    final dark = context.isDark;
     return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 22,
-            height: 22,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: context.surfaceAlt,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              '$number',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                fontFamily: 'monospace',
-                color: context.textMuted,
+      padding: const EdgeInsets.only(bottom: TabangSpace.md),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(10, 11, 14, 11),
+        decoration: BoxDecoration(
+          color: context.surfaceAlt.withValues(alpha: dark ? 0.6 : 0.8),
+          borderRadius: BorderRadius.circular(TabangRadius.sm),
+          border: Border.all(color: context.border),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                gradient: TabangGradients.brand,
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                '$number',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  height: 1,
+                  color: Colors.white,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: TabangSpace.sm),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.6,
-                color: context.textColor,
+            const SizedBox(width: TabangSpace.md),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.55,
+                    fontWeight: FontWeight.w500,
+                    color: context.textColor,
+                  ),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -770,55 +922,73 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
 
   Widget _buildFeedbackCard(BuildContext context) {
     return SurfaceCard(
+      padding: const EdgeInsets.all(TabangSpace.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(
-                Icons.support_agent_outlined,
-                size: 19,
-                color: TabangColors.crimson,
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: context.isDark
+                      ? TabangColors.crimson.withValues(alpha: 0.2)
+                      : TabangColors.crimsonSoft,
+                  borderRadius: BorderRadius.circular(TabangRadius.sm),
+                ),
+                child: const Icon(
+                  Icons.support_agent_outlined,
+                  size: 21,
+                  color: TabangColors.crimson,
+                ),
               ),
-              const SizedBox(width: TabangSpace.sm),
+              const SizedBox(width: TabangSpace.md),
               Expanded(
-                child: Text(
-                  'Still stuck? Message the PRC chapter',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.2,
-                    color: context.textColor,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Still stuck? Message the PRC chapter',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.2,
+                        color: context.textColor,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Send a question about the app, a data correction, or '
+                      'feedback — it opens a private thread with the chapter. '
+                      'Staff replies during office hours.',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.5,
+                        color: context.textMuted,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Send a question about the app, a data correction, or feedback — '
-            'it opens a private thread with the chapter, the same place donor '
-            'coordination happens. Staff replies during office hours.',
-            style: TextStyle(
-              fontSize: 12.5,
-              height: 1.5,
-              color: context.textMuted,
-            ),
-          ),
           const SizedBox(height: TabangSpace.md),
           Wrap(
-            spacing: TabangSpace.sm,
-            runSpacing: TabangSpace.sm,
+            spacing: TabangSpace.md,
+            runSpacing: TabangSpace.md,
             children: [
               FilledButton.icon(
                 onPressed: () => _showFeedbackDialog(context),
-                icon: const Icon(Icons.edit_outlined, size: 16),
+                icon: const Icon(Icons.edit_outlined, size: 17),
                 label: const Text('Send feedback'),
               ),
               if (widget.onOpenMessages != null)
                 OutlinedButton.icon(
                   onPressed: widget.onOpenMessages,
-                  icon: const Icon(Icons.forum_outlined, size: 16),
+                  icon: const Icon(Icons.forum_outlined, size: 17),
                   label: const Text('Open Messages'),
                 ),
             ],
@@ -879,7 +1049,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                   Text(
                     error!,
                     style: const TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       color: TabangColors.danger,
                     ),
@@ -888,6 +1058,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -903,7 +1074,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                 }
                 Navigator.pop(dialogContext, true);
               },
-              icon: const Icon(Icons.send_outlined, size: 16),
+              icon: const Icon(Icons.send_outlined, size: 17),
               label: const Text('Send'),
             ),
           ],
@@ -948,9 +1119,10 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
 
   Widget _buildCategory(BuildContext context, _FaqCategory category) {
     final open = _openCategory == category.title || _query.isNotEmpty;
-
+    final dark = context.isDark;
+    final accent = dark ? const Color(0xFFFFB4A8) : TabangColors.crimson;
     return Padding(
-      padding: const EdgeInsets.only(bottom: TabangSpace.lg),
+      padding: const EdgeInsets.only(bottom: TabangSpace.md),
       child: SurfaceCard(
         padding: EdgeInsets.zero,
         child: Column(
@@ -964,40 +1136,69 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                 padding: const EdgeInsets.all(TabangSpace.lg),
                 child: Row(
                   children: [
-                    Icon(category.icon, size: 17, color: TabangColors.crimson),
+                    Container(
+                      width: 40,
+                      height: 40,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: dark
+                            ? TabangColors.crimson.withValues(alpha: 0.2)
+                            : TabangColors.crimsonSoft,
+                        borderRadius: BorderRadius.circular(TabangRadius.sm),
+                      ),
+                      child: Icon(category.icon, size: 20, color: accent),
+                    ),
                     const SizedBox(width: TabangSpace.md),
                     Expanded(
                       child: Text(
                         category.title,
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
                           color: context.textColor,
                         ),
                       ),
                     ),
-                    StatusPill(
-                      '${category.faqs.length}',
-                      tone: Tone.neutral,
-                      dense: true,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: dark
+                            ? TabangColors.gold.withValues(alpha: 0.25)
+                            : TabangColors.goldSoft,
+                        borderRadius: BorderRadius.circular(TabangRadius.pill),
+                      ),
+                      child: Text(
+                        '${category.faqs.length}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: dark
+                              ? const Color(0xFFFFD27A)
+                              : const Color(0xFF6B4A08),
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: TabangSpace.sm),
+                    const SizedBox(width: 6),
                     Icon(
                       open ? Icons.expand_less : Icons.expand_more,
-                      size: 18,
-                      color: context.textMuted,
+                      size: 21,
+                      color: accent,
                     ),
                   ],
                 ),
               ),
             ),
-            if (open)
+            if (open) ...[
+              Divider(height: 1, color: context.border),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
-                  TabangSpace.lg,
-                  0,
-                  TabangSpace.lg,
-                  TabangSpace.lg,
+                  TabangSpace.md,
+                  TabangSpace.md,
+                  TabangSpace.md,
+                  TabangSpace.sm,
                 ),
                 child: Column(
                   children: [
@@ -1013,140 +1214,95 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                   ],
                 ),
               ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  /// One FAQ entry: the question sits on the left and the TABANG answer below
-  /// it. Both blocks read left-to-right so the FAQ scans like a document
-  /// instead of a chat log.
   Widget _buildFaq(BuildContext context, _Faq faq) {
+    final dark = context.isDark;
+    final accent = dark ? const Color(0xFFFFB4A8) : TabangColors.crimson;
+    final answerBg = dark
+        ? TabangColors.crimson.withValues(alpha: 0.16)
+        : const Color(0xFFFDF1F0);
     return Padding(
-      padding: const EdgeInsets.only(top: TabangSpace.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.only(bottom: TabangSpace.sm),
+      child: Material(
+        color: context.surfaceAlt.withValues(alpha: dark ? 0.55 : 0.6),
+        borderRadius: BorderRadius.circular(TabangRadius.sm),
+        clipBehavior: Clip.antiAlias,
+        child: Theme(
+          // The default ExpansionTile divider lines fight the rounded card.
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            key: PageStorageKey(faq.question),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            expandedAlignment: Alignment.centerLeft,
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            iconColor: accent,
+            collapsedIconColor: context.textMuted,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            title: Text(
+              faq.question,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+                color: context.textColor,
+              ),
+            ),
             children: [
-              _faqAvatar(
-                context,
-                background: context.surfaceAlt,
-                border: context.border,
-                child: Icon(
-                  Icons.person_outline,
-                  size: 15,
-                  color: context.textMuted,
+              // The answer sits in a tinted panel with a crimson rule, so it
+              // reads as the payoff of the question instead of fading into
+              // the card as another line of grey body text.
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                decoration: BoxDecoration(
+                  color: answerBg,
+                  borderRadius: BorderRadius.circular(TabangRadius.sm),
+                  border: Border(left: BorderSide(color: accent, width: 3.5)),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.surfaceAlt,
-                    borderRadius: const BorderRadius.only(
-                      topLeft: Radius.circular(3),
-                      topRight: Radius.circular(TabangRadius.md),
-                      bottomLeft: Radius.circular(TabangRadius.md),
-                      bottomRight: Radius.circular(TabangRadius.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.lightbulb_outline, size: 15, color: accent),
+                        const SizedBox(width: 5),
+                        Text(
+                          'ANSWER',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.9,
+                            color: accent,
+                          ),
+                        ),
+                      ],
                     ),
-                    border: Border.all(color: context.border),
-                  ),
-                  child: Text(
-                    faq.question,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.4,
-                      color: context.textColor,
+                    const SizedBox(height: 6),
+                    Text(
+                      faq.answer,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.55,
+                        fontWeight: FontWeight.w500,
+                        color: context.textColor,
+                      ),
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 36),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Answers are indented one step past the question so the two
-              // blocks read as a document, not as two stacked left edges.
-              const SizedBox(width: 46),
-              Flexible(
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 14, 10),
-                  decoration: BoxDecoration(
-                    color: context.isDark
-                        ? TabangColors.crimson.withValues(alpha: 0.18)
-                        : TabangColors.crimsonSoft,
-                    borderRadius: const BorderRadius.only(
-                      topLeft: Radius.circular(TabangRadius.md),
-                      topRight: Radius.circular(3),
-                      bottomLeft: Radius.circular(TabangRadius.md),
-                      bottomRight: Radius.circular(TabangRadius.md),
-                    ),
-                    border: Border.all(
-                      color: TabangColors.crimson.withValues(alpha: 0.25),
-                    ),
-                  ),
-                  child: Text(
-                    faq.answer,
-                    // Document-style copy: answers stay left-aligned even
-                    // though the bubble is offset toward the chapter avatar.
-                    textAlign: TextAlign.left,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.55,
-                      color: context.textColor,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              _faqAvatar(
-                context,
-                background: TabangColors.crimson,
-                border: TabangColors.crimson,
-                child: const Icon(
-                  Icons.volunteer_activism,
-                  size: 14,
-                  color: Colors.white,
+                  ],
                 ),
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
-
-  Widget _faqAvatar(
-    BuildContext context, {
-    required Color background,
-    required Color border,
-    required Widget child,
-  }) {
-    return Container(
-      width: 26,
-      height: 26,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: background,
-        shape: BoxShape.circle,
-        border: Border.all(color: border),
-      ),
-      child: child,
-    );
-  }
-
-  // ------------------------------------------------------------------- about
 
   Widget _buildAbout(BuildContext context) {
     return Column(
@@ -1198,7 +1354,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                           'Transfusion Access, Blood Availability and '
                           'Network Guidance',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             height: 1.4,
                             color: Colors.white.withValues(alpha: 0.84),
                           ),
@@ -1215,7 +1371,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                 'voluntary donors, recipient representatives and chapter staff '
                 'in one coordinated, alias-first network.',
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   height: 1.65,
                   color: Colors.white.withValues(alpha: 0.92),
                 ),
@@ -1278,7 +1434,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
               Icons.lock_outline,
               'Alias-only public identity',
               'Real names and exact addresses stay private. Staff see identity '
-                  'only for care coordination; users need a bilateral reveal.',
+                  'only for care coordination. In chat, both people must agree to share names.',
             ),
             const _Pillar(
               Icons.health_and_safety_outlined,
@@ -1338,21 +1494,11 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         _buildCredits(context),
 
         const SizedBox(height: TabangSpace.xl),
-        _aboutSection(context, 'Known gaps', 'Documented rather than hidden.', [
+        _aboutSection(context, 'Known gaps', 'Current study limits', [
           const _Pillar(
-            Icons.key_outlined,
-            'Production authentication',
-            'Sign-in is local to the device. Google OAuth 2.0 and a '
-                'production password KDF, plus release signing, are the next '
-                'step.',
-          ),
-          const _Pillar(
-            Icons.cloud_outlined,
-            'Backend and hosting',
-            'There is no server yet: records live in the app. A backend '
-                '(Supabase/PostgreSQL) and Cloudflare hosting for the web '
-                'build are planned, and push notifications and multi-facility '
-                'inventory need that service.',
+            Icons.location_on_outlined,
+            'Digos City only',
+            'Requests, donors and the map cover the 26 barangays of Digos City. Nearby cities and municipalities are outside this study.',
           ),
           const _Pillar(
             Icons.phone_iphone_outlined,
@@ -1372,7 +1518,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
               Icons.android_outlined,
               'Android phone or tablet',
               'Android 7.0 or newer (API 24). A 64-bit ARM device is the '
-                  'usual case; 32-bit ARM and x86_64 builds are also produced. '
+                  'usual case. 32-bit ARM and x86_64 builds are also produced. '
                   '2 GB of RAM and about 100 MB of free storage (the split APK '
                   'is 27-31 MB, the universal one 67 MB).',
             ),
@@ -1386,18 +1532,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
             const _Pillar(
               Icons.wifi_outlined,
               'Connection',
-              'Internet is needed for the map base tiles, and 500 kbps is '
-                  'enough. Everything else - accounts, requests, inventory and '
-                  'the barangay map itself - works with the network off.',
-            ),
-            const _Pillar(
-              Icons.storage_outlined,
-              'Under the hood',
-              'No server and no database are required: the records are '
-                  'simulated and held in the app for the session, so nothing is '
-                  'sent to a third party and no account has to be created. The '
-                  'backend and Cloudflare hosting noted above are the planned '
-                  'next step.',
+              'Connect to sync account changes and load street tiles. The barangay outlines and sample images are bundled with the app.',
             ),
           ],
         ),
@@ -1410,7 +1545,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
             'substitute for clinical judgement.',
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               height: 1.7,
               color: context.textMuted,
             ),
@@ -1441,7 +1576,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         const SizedBox(height: 2),
         Text(
           subtitle,
-          style: TextStyle(fontSize: 12.5, color: context.textMuted),
+          style: TextStyle(fontSize: 13.5, color: context.textMuted),
         ),
         const SizedBox(height: TabangSpace.md),
         LayoutBuilder(
@@ -1500,9 +1635,9 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
         const SizedBox(height: 2),
         Text(
           'Sources for the Stories and Learn & Prepare articles and the blood '
-          'drive photos. Every image is bundled locally; tap a credit for the '
+          'drive photos. Every image is bundled locally. Tap a credit for the '
           'full licence and link.',
-          style: TextStyle(fontSize: 12.5, color: context.textMuted),
+          style: TextStyle(fontSize: 13.5, color: context.textMuted),
         ),
         for (final section in order)
           if (sections.containsKey(section)) ...[
@@ -1510,7 +1645,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
             Text(
               section,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 14,
                 fontWeight: FontWeight.w700,
                 color: context.textColor,
               ),
@@ -1584,7 +1719,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       fontWeight: FontWeight.w700,
                       height: 1.3,
                       color: context.textColor,
@@ -1596,7 +1731,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       height: 1.35,
                       color: context.textMuted,
                     ),
@@ -1607,7 +1742,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
           ),
           Padding(
             padding: const EdgeInsets.all(6),
-            child: Icon(Icons.open_in_new, size: 13, color: context.textMuted),
+            child: Icon(Icons.open_in_new, size: 14, color: context.textMuted),
           ),
         ],
       ),
@@ -1642,7 +1777,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                 Text(
                   'Creator: ${credit.author}\nLicence: ${credit.license}',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.55,
                     color: context.textMuted,
                   ),
@@ -1652,7 +1787,7 @@ class _AboutHelpPageState extends State<AboutHelpPage> {
                   SelectableText(
                     credit.sourceUrl!,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       height: 1.45,
                       color: context.textMuted,
                     ),
@@ -1722,7 +1857,7 @@ class _Pillar extends StatelessWidget {
                 Text(
                   title,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: context.textColor,
                   ),
@@ -1731,7 +1866,7 @@ class _Pillar extends StatelessWidget {
                 Text(
                   body,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     height: 1.55,
                     color: context.textMuted,
                   ),
@@ -1762,7 +1897,7 @@ class _AboutChip extends StatelessWidget {
       child: Text(
         label,
         style: const TextStyle(
-          fontSize: 10.5,
+          fontSize: 11.5,
           fontWeight: FontWeight.w600,
           color: Colors.white,
         ),
@@ -1816,7 +1951,7 @@ class _ResearchGroupCard extends StatelessWidget {
           Text(
             'Grade 12 STEM A & B — Senior High School Computer Studies, '
             'Cor Jesu College.',
-            style: TextStyle(fontSize: 11.5, color: context.textMuted),
+            style: TextStyle(fontSize: 12.5, color: context.textMuted),
           ),
           const SizedBox(height: TabangSpace.sm),
           for (final author in authors)
@@ -1832,7 +1967,7 @@ class _ResearchGroupCard extends StatelessWidget {
                   : Text(
                       author,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                         color: context.textColor,
                       ),
@@ -1890,7 +2025,7 @@ class _AuthorNameState extends State<_AuthorName>
   @override
   Widget build(BuildContext context) {
     final text = _alternate ? widget.alternate : widget.name;
-    const style = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700);
+    const style = TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700);
 
     // The swapped name fades instead of popping. The key is what tells
     // AnimatedSwitcher the label changed; the rainbow colour animation keeps

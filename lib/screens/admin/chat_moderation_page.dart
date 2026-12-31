@@ -150,124 +150,10 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
           ),
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.all(TabangSpace.lg),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Moderation',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: context.textColor,
-                            ),
-                          ),
-                        ),
-                        StatusPill(
-                          '$flaggedTotal flagged',
-                          tone: flaggedTotal > 0 ? Tone.danger : Tone.success,
-                          dense: true,
-                        ),
-                        const SizedBox(width: 2),
-                        const HelpTip(
-                          title: 'Moderation console',
-                          message:
-                              'Flags come from the keyword lists, not a hidden '
-                              'AI judgement. Open a thread to see which phrase '
-                              'matched, then clear the flag or escalate it to '
-                              'a formal warning.\n\n'
-                              'User reports carry the reporter\'s explanation. '
-                              'Resolving a report records the outcome for both '
-                              'sides; suspending removes the account from the '
-                              'donor directory until it is reinstated.\n\n'
-                              'Warnings are capped at three. Muting a thread '
-                              'stops new messages without deleting history.',
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: TabangSpace.sm),
-                    // Wrap, not Row: inside the 320 px thread column the
-                    // Keywords button could not fit beside the switch and
-                    // overflowed. Wrapping drops it to its own line instead.
-                    Wrap(
-                      spacing: TabangSpace.sm,
-                      runSpacing: TabangSpace.sm,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Flagged only',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: context.textMuted,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Switch(
-                              value: _onlyFlagged,
-                              onChanged: (v) =>
-                                  setState(() => _onlyFlagged = v),
-                            ),
-                          ],
-                        ),
-                        // The keyword lists used to be reachable only from the
-                        // phone layout, so the button was simply missing on a
-                        // desktop window.
-                        OutlinedButton.icon(
-                          onPressed: () => _showKeywordsDialog(context),
-                          icon: const Icon(Icons.tag, size: 15),
-                          label: const Text('Keywords'),
-                          style: OutlinedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: TabangSpace.sm),
-                    // Disciplining an account happens here: type a name to pull
-                    // that person up with Warn and Suspend.
-                    TextField(
-                      controller: _peopleSearch,
-                      onChanged: (value) =>
-                          setState(() => _peopleQuery = value),
-                      style: const TextStyle(fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: 'Find a person to warn or suspend',
-                        isDense: true,
-                        prefixIcon: const Icon(Icons.search, size: 16),
-                        suffixIcon: _peopleQuery.isEmpty
-                            ? null
-                            : IconButton(
-                                icon: const Icon(Icons.close, size: 15),
-                                tooltip: 'Clear',
-                                onPressed: () {
-                                  _peopleSearch.clear();
-                                  setState(() => _peopleQuery = '');
-                                },
-                              ),
-                      ),
-                    ),
-                    const SizedBox(height: TabangSpace.sm),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: () => _showReportsDialog(context),
-                        icon: const Icon(Icons.flag_outlined, size: 14),
-                        label: Text(
-                          openReports == 0
-                              ? 'User reports'
-                              : 'User reports ($openReports)',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              _buildSidebarHeader(
+                context,
+                flaggedTotal: flaggedTotal,
+                openReports: openReports,
               ),
               Divider(height: 1, color: context.border),
               Expanded(
@@ -305,7 +191,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                                           child: Text(
                                             _pairLabel(thread),
                                             style: TextStyle(
-                                              fontSize: 12,
+                                              fontSize: 13,
                                               fontWeight: FontWeight.w700,
                                               color: context.textColor,
                                             ),
@@ -326,7 +212,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: 12.5,
                                         color: context.textMuted,
                                       ),
                                     ),
@@ -404,7 +290,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                     child: Text(
                       '${user.alias} · ${user.role.label}',
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                         color: context.textColor,
                       ),
@@ -418,11 +304,12 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                 '${user.fullName} · ${user.barangay} · '
                 '${user.warningCount} warning'
                 '${user.warningCount == 1 ? '' : 's'}',
-                style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                style: TextStyle(fontSize: 12.5, color: context.textMuted),
               ),
               const SizedBox(height: TabangSpace.sm),
               Wrap(
-                spacing: TabangSpace.sm,
+                spacing: TabangSpace.md,
+                runSpacing: TabangSpace.sm,
                 children: [
                   if (!suspended)
                     OutlinedButton(
@@ -462,7 +349,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                   'why it matters and what they should do differently. Three '
                   'warnings suspend the account automatically.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.5,
                     color: dialogContext.textMuted,
                   ),
@@ -487,6 +374,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -574,6 +462,179 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
     );
   }
 
+  /// Header for the thread column, shared by the desktop sidebar and the
+  /// phone list.
+  ///
+  /// Two different jobs used to be mixed into one stack of controls: filtering
+  /// the thread list, and acting on accounts. They are separate groups now —
+  /// title + filter for the list, then a tinted "Accounts & reports" panel
+  /// holding the person search, user reports and the keyword lists.
+  Widget _buildSidebarHeader(
+    BuildContext context, {
+    required int flaggedTotal,
+    required int openReports,
+  }) {
+    const buttonStyle = ButtonStyle(
+      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 14)),
+      minimumSize: WidgetStatePropertyAll(Size(0, 40)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    final reportsLabel = Text(
+      openReports == 0 ? 'User reports' : 'User reports ($openReports)',
+    );
+    // Open reports get the tonal fill so they stand out from the neutral
+    // keyword-list button beside them.
+    final reportsButton = openReports > 0
+        ? FilledButton.tonal(
+            key: const ValueKey('moderationReports'),
+            onPressed: () => _showReportsDialog(context),
+            style: buttonStyle,
+            child: reportsLabel,
+          )
+        : OutlinedButton(
+            key: const ValueKey('moderationReports'),
+            onPressed: () => _showReportsDialog(context),
+            style: buttonStyle,
+            child: reportsLabel,
+          );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        TabangSpace.lg,
+        TabangSpace.lg,
+        TabangSpace.lg,
+        TabangSpace.md,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Moderation',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.1,
+                    color: context.textColor,
+                  ),
+                ),
+              ),
+              StatusPill(
+                '$flaggedTotal flagged',
+                tone: flaggedTotal > 0 ? Tone.danger : Tone.success,
+                dense: true,
+              ),
+              const SizedBox(width: 2),
+              const HelpTip(
+                title: 'Moderation console',
+                message:
+                    'Flags come from the keyword lists, not a hidden '
+                    'AI judgement. Open a thread to see which phrase '
+                    'matched, then clear the flag or escalate it to '
+                    'a formal warning.\n\n'
+                    'User reports carry the reporter\'s explanation. '
+                    'Resolving a report records the outcome for both '
+                    'sides. Suspension removes the account from the '
+                    'donor directory until it is reinstated.\n\n'
+                    'Warnings are capped at three. Muting a thread '
+                    'stops new messages without deleting history.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          // Flags are keyword hits, not a hidden AI judgement. Staff can see
+          // the exact phrases and extend the list.
+          Text(
+            'Flags come from keyword lists. Open a thread to see which phrase '
+            'matched each message.',
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.4,
+              color: context.textMuted,
+            ),
+          ),
+          const SizedBox(height: TabangSpace.md),
+          FilterChip(
+            key: const ValueKey('moderationFlaggedOnly'),
+            label: const Text('Flagged only'),
+            selected: _onlyFlagged,
+            onSelected: (value) => setState(() => _onlyFlagged = value),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          const SizedBox(height: TabangSpace.md),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(TabangSpace.md),
+            decoration: BoxDecoration(
+              color: context.surfaceAlt,
+              borderRadius: BorderRadius.circular(TabangRadius.sm),
+              border: Border.all(color: context.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Accounts & reports',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.2,
+                    color: context.textMuted,
+                  ),
+                ),
+                const SizedBox(height: TabangSpace.sm),
+                // Disciplining an account happens here: type a name to pull
+                // that person up with Warn and Suspend.
+                TextField(
+                  controller: _peopleSearch,
+                  onChanged: (value) => setState(() => _peopleQuery = value),
+                  style: const TextStyle(fontSize: 15),
+                  decoration: InputDecoration(
+                    hintText: 'Find a person to warn or suspend',
+                    isDense: true,
+                    filled: true,
+                    fillColor: context.surface,
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: _peopleQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.close, size: 16),
+                            tooltip: 'Clear',
+                            onPressed: () {
+                              _peopleSearch.clear();
+                              setState(() => _peopleQuery = '');
+                            },
+                          ),
+                  ),
+                ),
+                const SizedBox(height: TabangSpace.sm),
+                Wrap(
+                  spacing: TabangSpace.sm,
+                  runSpacing: TabangSpace.sm,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    reportsButton,
+                    OutlinedButton(
+                      key: const ValueKey('moderationKeywords'),
+                      onPressed: () => _showKeywordsDialog(context),
+                      style: buttonStyle,
+                      child: const Text('Keywords'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Single-column moderation list for phones.
   Widget _buildCompactList(
     BuildContext context,
@@ -583,108 +644,10 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
   ) {
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.all(TabangSpace.lg),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Moderation',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: context.textColor,
-                      ),
-                    ),
-                  ),
-                  StatusPill(
-                    '$flaggedTotal flagged',
-                    tone: flaggedTotal > 0 ? Tone.danger : Tone.success,
-                    dense: true,
-                  ),
-                  const SizedBox(width: 2),
-                  const HelpTip(
-                    title: 'Moderation console',
-                    message:
-                        'Flags come from the keyword lists, not a hidden AI '
-                        'judgement. Open a thread to see which phrase matched, '
-                        'then clear the flag or escalate it to a formal '
-                        'warning.\n\n'
-                        'User reports carry the reporter\'s explanation. '
-                        'Resolving a report records the outcome for both '
-                        'sides; suspending removes the account from the donor '
-                        'directory until it is reinstated.\n\n'
-                        'Warnings are capped at three. Muting a thread stops '
-                        'new messages without deleting history.',
-                  ),
-                ],
-              ),
-              const SizedBox(height: TabangSpace.sm),
-              Row(
-                children: [
-                  Text(
-                    'Flagged only',
-                    style: TextStyle(fontSize: 12, color: context.textMuted),
-                  ),
-                  const SizedBox(width: 6),
-                  Switch(
-                    value: _onlyFlagged,
-                    onChanged: (v) => setState(() => _onlyFlagged = v),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              // Flags are keyword hits, not a hidden AI judgement. Staff can
-              // see the exact phrases and extend the list.
-              Text(
-                'Flags come from the keyword lists below. Open a thread to '
-                'see which phrase matched each message.',
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.4,
-                  color: context.textMuted,
-                ),
-              ),
-              const SizedBox(height: TabangSpace.sm),
-              // Same person search as the desktop layout: type a name to warn
-              // or suspend from the phone too.
-              TextField(
-                controller: _peopleSearch,
-                onChanged: (value) => setState(() => _peopleQuery = value),
-                style: const TextStyle(fontSize: 13),
-                decoration: const InputDecoration(
-                  hintText: 'Find a person to warn or suspend',
-                  isDense: true,
-                  prefixIcon: Icon(Icons.search, size: 16),
-                ),
-              ),
-              const SizedBox(height: TabangSpace.sm),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _showReportsDialog(context),
-                      icon: const Icon(Icons.flag_outlined, size: 14),
-                      label: Text(
-                        openReports == 0
-                            ? 'User reports'
-                            : 'User reports ($openReports)',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: TabangSpace.sm),
-                  OutlinedButton.icon(
-                    onPressed: () => _showKeywordsDialog(context),
-                    icon: const Icon(Icons.key_outlined, size: 14),
-                    label: const Text('Keywords'),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        _buildSidebarHeader(
+          context,
+          flaggedTotal: flaggedTotal,
+          openReports: openReports,
         ),
         Divider(height: 1, color: context.border),
         Expanded(
@@ -719,7 +682,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                                     child: Text(
                                       _pairLabel(thread),
                                       style: TextStyle(
-                                        fontSize: 12,
+                                        fontSize: 13,
                                         fontWeight: FontWeight.w700,
                                         color: context.textColor,
                                       ),
@@ -740,7 +703,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12.5,
                                   color: context.textMuted,
                                 ),
                               ),
@@ -790,7 +753,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                           child: Text(
                             _pairLabel(thread),
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 14,
                               fontWeight: FontWeight.w700,
                               color: context.textColor,
                             ),
@@ -807,10 +770,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                     Text(
                       'Room ${thread.id} · ${thread.messages.length} messages · '
                       '${thread.flaggedCount} flagged',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: context.textMuted,
-                      ),
+                      style: TextStyle(fontSize: 14, color: context.textMuted),
                     ),
                   ],
                 ),
@@ -821,7 +781,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                       _repo.setThreadMuted(thread.id, !thread.isMuted),
                   icon: Icon(
                     thread.isMuted ? Icons.volume_up : Icons.volume_off,
-                    size: 14,
+                    size: 15,
                   ),
                   label: Text(thread.isMuted ? 'Unmute' : 'Mute'),
                 )
@@ -870,7 +830,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                 Expanded(
                   child: TextField(
                     controller: _reply,
-                    style: const TextStyle(fontSize: 13),
+                    style: const TextStyle(fontSize: 14),
                     decoration: InputDecoration(
                       hintText: _repo.isChapterThread(thread)
                           ? 'Reply as the chapter…'
@@ -897,7 +857,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
             child: Text(
               'Read-only: this is a coordination thread between two community '
               'members. Staff can reply in chapter threads.',
-              style: TextStyle(fontSize: 11.5, color: context.textMuted),
+              style: TextStyle(fontSize: 12.5, color: context.textMuted),
             ),
           ),
       ],
@@ -912,6 +872,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
     final flagged = message.flag != ModerationFlag.clean;
 
     return Container(
+      key: ValueKey('moderationMessage-${message.id}'),
       margin: const EdgeInsets.only(bottom: TabangSpace.md),
       padding: const EdgeInsets.all(TabangSpace.md),
       decoration: BoxDecoration(
@@ -926,33 +887,49 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(
-                child: Text(
-                  message.senderId == TabangRepository.chapterAccountId
-                      ? TabangRepository.chapterName
-                      : message.senderId == 'system'
-                      ? '${message.senderAlias} · system'
-                      : message.senderAlias,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: context.textColor,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+              Expanded(
+                child: Wrap(
+                  spacing: TabangSpace.sm,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            message.senderId ==
+                                    TabangRepository.chapterAccountId
+                                ? TabangRepository.chapterName
+                                : message.senderId == 'system'
+                                ? '${message.senderAlias} · system'
+                                : message.senderAlias,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: context.textColor,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (message.senderId ==
+                            TabangRepository.chapterAccountId)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 4),
+                            child: VerifiedBadge(size: 13),
+                          ),
+                      ],
+                    ),
+                    Text(
+                      formatRelative(message.sentAt),
+                      style: TextStyle(fontSize: 12, color: context.textMuted),
+                    ),
+                  ],
                 ),
               ),
-              if (message.senderId == TabangRepository.chapterAccountId)
-                const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: VerifiedBadge(size: 13),
-                ),
               const SizedBox(width: TabangSpace.sm),
-              Text(
-                formatRelative(message.sentAt),
-                style: TextStyle(fontSize: 11, color: context.textMuted),
-              ),
-              const Spacer(),
               StatusPill(
                 message.flag.label,
                 tone: flagged ? Tone.danger : Tone.success,
@@ -964,7 +941,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
           Text(
             message.text,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 13,
               height: 1.55,
               color: context.textColor,
             ),
@@ -974,33 +951,38 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
             Text(
               'Matched keyword: “${message.flagReason}”',
               style: const TextStyle(
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: TabangColors.danger,
               ),
             ),
           ],
           if (flagged) ...[
-            const SizedBox(height: TabangSpace.sm),
-            Wrap(
-              spacing: TabangSpace.sm,
-              runSpacing: 4,
-              children: [
-                TextButton.icon(
-                  onPressed: () => _repo.flagMessage(
-                    thread.id,
-                    message.id,
-                    ModerationFlag.clean,
+            const Divider(height: TabangSpace.lg),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: TabangSpace.md,
+                runSpacing: TabangSpace.sm,
+                children: [
+                  TextButton.icon(
+                    onPressed: () => _repo.flagMessage(
+                      thread.id,
+                      message.id,
+                      ModerationFlag.clean,
+                    ),
+                    icon: const Icon(Icons.check, size: 14),
+                    label: const Text('Clear flag'),
                   ),
-                  icon: const Icon(Icons.check, size: 13),
-                  label: const Text('Clear flag'),
-                ),
-                TextButton.icon(
-                  onPressed: () => _showEscalate(context, thread, message),
-                  icon: const Icon(Icons.gavel, size: 13),
-                  label: const Text('Escalate to warning'),
-                ),
-              ],
+                  FilledButton.tonalIcon(
+                    onPressed: () => _showEscalate(context, thread, message),
+                    icon: const Icon(Icons.gavel, size: 14),
+                    label: const Text('Escalate to warning'),
+                  ),
+                ],
+              ),
             ),
           ],
         ],
@@ -1048,7 +1030,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                     'phrases (case-insensitive). The matched phrase is shown '
                     'beside the message so you can check it in context.',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       height: 1.45,
                       color: dialogContext.textMuted,
                     ),
@@ -1063,11 +1045,11 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                             contentPadding: EdgeInsets.zero,
                             title: Text(
                               keyword,
-                              style: const TextStyle(fontSize: 12.5),
+                              style: const TextStyle(fontSize: 13.5),
                             ),
                             trailing: IconButton(
                               tooltip: 'Remove keyword',
-                              icon: const Icon(Icons.close, size: 16),
+                              icon: const Icon(Icons.close, size: 17),
                               onPressed: () {
                                 TabangRepository.instance
                                     .removeModerationKeyword(flag, keyword);
@@ -1097,7 +1079,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                           },
                         ),
                       ),
-                      const SizedBox(width: TabangSpace.sm),
+                      const SizedBox(width: TabangSpace.md),
                       FilledButton(
                         onPressed: () {
                           TabangRepository.instance.addModerationKeyword(
@@ -1157,133 +1139,13 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                     )
                   : ListView.separated(
                       itemCount: reports.length,
-                      separatorBuilder: (_, __) => const Divider(),
-                      itemBuilder: (context, i) {
-                        final report = reports[i];
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      '${report.reporterAlias} → '
-                                      '${report.reportedAlias}',
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  StatusPill(
-                                    report.status.label,
-                                    tone: report.status == ReportStatus.open
-                                        ? Tone.warning
-                                        : Tone.neutral,
-                                    dense: true,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                report.reason,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  height: 1.5,
-                                ),
-                              ),
-                              if (report.details != null &&
-                                  report.details!.isNotEmpty) ...[
-                                const SizedBox(height: 6),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(TabangSpace.sm),
-                                  decoration: BoxDecoration(
-                                    color: context.surfaceAlt,
-                                    borderRadius: BorderRadius.circular(
-                                      TabangRadius.sm,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Reporter explanation',
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.3,
-                                          color: context.textMuted,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        report.details!,
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          height: 1.45,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 4),
-                              Text(
-                                '${report.id} · '
-                                '${formatRelative(report.createdAt)}'
-                                '${report.threadId == null ? '' : ' · ${report.threadId}'}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: context.textMuted,
-                                ),
-                              ),
-                              if (report.status == ReportStatus.open) ...[
-                                const SizedBox(height: TabangSpace.sm),
-                                Wrap(
-                                  spacing: TabangSpace.sm,
-                                  runSpacing: 4,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    FilledButton.tonal(
-                                      onPressed: () {
-                                        _repo.resolveReport(
-                                          report.id,
-                                          ReportStatus.resolved,
-                                        );
-                                        setDialogState(() {});
-                                        _showReportUndo(
-                                          context,
-                                          report.id,
-                                          'Report marked resolved.',
-                                        );
-                                      },
-                                      child: const Text('Resolve'),
-                                    ),
-                                    TextButton.icon(
-                                      onPressed: () => _escalateReport(report),
-                                      icon: const Icon(
-                                        Icons.report_gmailerrorred_outlined,
-                                        size: 16,
-                                      ),
-                                      label: const Text('Issue warning'),
-                                    ),
-                                    TextButton.icon(
-                                      onPressed: () =>
-                                          _suspendForReport(report),
-                                      icon: const Icon(Icons.block, size: 16),
-                                      label: const Text('Suspend'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        );
-                      },
+                      separatorBuilder: (_, __) =>
+                          const SizedBox(height: TabangSpace.sm),
+                      itemBuilder: (context, i) => _buildReportCard(
+                        context,
+                        reports[i],
+                        () => setDialogState(() {}),
+                      ),
                     ),
             ),
             actions: [
@@ -1294,6 +1156,190 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// One report as a card: the two parties, the reason, the reporter's own
+  /// explanation and the outcome actions, each in its own block. The old row
+  /// was a flat stack of plain text; grouped into a tinted card the parties,
+  /// the reason and the evidence read as separate things at a glance.
+  Widget _buildReportCard(
+    BuildContext context,
+    UserReport report,
+    VoidCallback onChanged,
+  ) {
+    final open = report.status == ReportStatus.open;
+    final details = report.details?.trim();
+    return Container(
+      key: ValueKey('reportCard-${report.id}'),
+      padding: const EdgeInsets.all(TabangSpace.md),
+      decoration: BoxDecoration(
+        color: context.surfaceAlt,
+        borderRadius: BorderRadius.circular(TabangRadius.sm),
+        border: Border.all(
+          color: open
+              ? TabangColors.warning.withValues(alpha: 0.45)
+              : context.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _ReportParty(alias: report.reporterAlias),
+                    Icon(
+                      Icons.arrow_forward,
+                      size: 15,
+                      color: context.textMuted,
+                    ),
+                    _ReportParty(alias: report.reportedAlias, accused: true),
+                  ],
+                ),
+              ),
+              const SizedBox(width: TabangSpace.sm),
+              StatusPill(
+                report.status.label,
+                tone: open ? Tone.warning : Tone.neutral,
+                dense: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: TabangSpace.sm),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.flag_outlined,
+                  size: 16,
+                  color: TabangColors.danger,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  report.reason,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    height: 1.45,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (details != null && details.isNotEmpty) ...[
+            const SizedBox(height: TabangSpace.sm),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              decoration: BoxDecoration(
+                color: context.surface,
+                borderRadius: BorderRadius.circular(TabangRadius.sm),
+                border: Border.all(color: context.border),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 3,
+                    height: 34,
+                    margin: const EdgeInsets.only(right: 10, top: 1),
+                    decoration: BoxDecoration(
+                      color: TabangColors.crimson.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Reporter explanation',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.3,
+                            color: context.textMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          details,
+                          style: const TextStyle(fontSize: 13, height: 1.45),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: TabangSpace.sm),
+          Wrap(
+            spacing: TabangSpace.md,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _ReportMeta(icon: Icons.tag, label: report.id),
+              _ReportMeta(
+                icon: Icons.schedule,
+                label: formatRelative(report.createdAt),
+              ),
+              if (report.threadId != null)
+                _ReportMeta(
+                  icon: Icons.forum_outlined,
+                  label: report.threadId!,
+                ),
+            ],
+          ),
+          if (open) ...[
+            const SizedBox(height: TabangSpace.sm),
+            Divider(height: 1, color: context.border),
+            const SizedBox(height: TabangSpace.sm),
+            Wrap(
+              spacing: TabangSpace.md,
+              runSpacing: TabangSpace.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilledButton.tonal(
+                  onPressed: () {
+                    _repo.resolveReport(report.id, ReportStatus.resolved);
+                    onChanged();
+                    _showReportUndo(
+                      context,
+                      report.id,
+                      'Report marked resolved.',
+                    );
+                  },
+                  child: const Text('Resolve'),
+                ),
+                TextButton.icon(
+                  onPressed: () => _escalateReport(report),
+                  icon: const Icon(
+                    Icons.report_gmailerrorred_outlined,
+                    size: 17,
+                  ),
+                  label: const Text('Issue warning'),
+                ),
+                TextButton.icon(
+                  onPressed: () => _suspendForReport(report),
+                  icon: const Icon(Icons.block, size: 17),
+                  label: const Text('Suspend'),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1428,7 +1474,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
                             'sign-in and in Profile > Account standing. Three '
                             'warnings suspend the account automatically.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.5,
                     color: dialogContext.textMuted,
                   ),
@@ -1455,6 +1501,7 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -1500,6 +1547,89 @@ class _ChatModerationPageState extends State<ChatModerationPage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// A named party on a report card: a small initials disc in front of the
+/// alias, so the reporter and the reported account are told apart by shape and
+/// weight rather than by a plain "→" between two identical strings.
+class _ReportParty extends StatelessWidget {
+  const _ReportParty({required this.alias, this.accused = false});
+
+  final String alias;
+  final bool accused;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = alias.trim();
+    final initial = trimmed.isEmpty
+        ? '?'
+        : trimmed.substring(0, 1).toUpperCase();
+    final accent = accused ? TabangColors.crimson : context.textMuted;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 22,
+          height: 22,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: accused
+                ? TabangColors.crimson.withValues(alpha: 0.12)
+                : context.surface,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: accused
+                  ? TabangColors.crimson.withValues(alpha: 0.45)
+                  : context.border,
+            ),
+          ),
+          child: Text(
+            initial,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: accent,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        // Flexible with an ellipsis: a long alias inside the narrow phone
+        // dialog used to push the row past its edge.
+        Flexible(
+          child: Text(
+            alias,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: accused ? FontWeight.w800 : FontWeight.w700,
+              color: accused ? TabangColors.danger : context.textColor,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One muted metadata item on a report card (id, age or room).
+class _ReportMeta extends StatelessWidget {
+  const _ReportMeta({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13, color: context.textMuted),
+        const SizedBox(width: 4),
+        Text(label, style: TextStyle(fontSize: 12, color: context.textMuted)),
+      ],
     );
   }
 }

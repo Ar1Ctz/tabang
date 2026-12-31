@@ -38,15 +38,33 @@ class TabangColors {
   static const Color teal = Color(0xFF23695E);
   static const Color tealSoft = Color(0xFFDCEDEA);
 
-  // Light surfaces
-  static const Color lightBg = Color(0xFFF8F5F3);
-  static const Color lightSurface = Color(0xFFFFFCFB);
-  static const Color lightSurfaceAlt = Color(0xFFF2ECEA);
-  static const Color lightBorder = Color(0xFFE5DDDA);
+  // Light surfaces. A cool, rose-tinted "milk" family rather than a yellow
+  // cream and rather than pure white: cards stay the brightest layer at
+  // #FFFBFB, and the page behind them carries a soft blush so large empty
+  // areas never read as a flat sheet of white. Crimson is unchanged.
+  static const Color lightBg = Color(0xFFF5EEF0);
+  static const Color lightSurface = Color(0xFFFFFBFB);
+  static const Color lightSurfaceAlt = Color(0xFFF3E9EC);
+  static const Color lightBorder = Color(0xFFE7D9DD);
   static const Color lightText = Color(0xFF1E1715);
   // Darker than the old #6E625E: on the near-white surfaces it sat just above
   // the AA line and looked washed out at 11–12 px with a light font weight.
-  static const Color lightTextMuted = Color(0xFF5A4F4B);
+  // Deepened again to #4A3E41 so supporting copy clears AAA on cards.
+  static const Color lightTextMuted = Color(0xFF4A3E41);
+
+  // Map heat layers keep one colour identity everywhere: donors are red,
+  // requests are orange. Selected layer chips fill with these, so the
+  // selection colour always matches the pins and legend it turns on.
+  static const Color donorRed = Color(0xFFB3261E);
+  static const Color donorRedOnDark = Color(0xFFF26B5E);
+  static const Color donorRedInk = Color(0xFF2A0906);
+  static const Color requestOrange = Color(0xFFB85A12);
+  static const Color requestOrangeOnDark = Color(0xFFF2A23C);
+  static const Color requestOrangeInk = Color(0xFF2B1A05);
+  // A warmer, clearly visible yellow for selected blood-type filter chips.
+  static const Color filterYellow = Color(0xFFF6C445);
+  static const Color filterYellowBorder = Color(0xFFC8940F);
+  static const Color filterYellowOn = Color(0xFF3D2A00);
 
   // Dark surfaces. Warm charcoal rather than near-black: the previous #100E0D
   // read as a black hole on OLED and made every card boundary disappear.
@@ -59,7 +77,7 @@ class TabangColors {
   // looks like a quiet divider rather than a bright wire.
   static const Color darkBorder = Color(0xFF564A45);
   static const Color darkText = Color(0xFFFBF5F2);
-  static const Color darkTextMuted = Color(0xFFCBBDB7);
+  static const Color darkTextMuted = Color(0xFFD8CCC6);
 }
 
 /// Reusable gradients for hero surfaces and empty states.
@@ -75,7 +93,7 @@ class TabangGradients {
   static const LinearGradient warm = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFF9DEDC), Color(0xFFFFF4EF), Color(0xFFF4E6D8)],
+    colors: [Color(0xFFF9DEDC), Color(0xFFFFF5F6), Color(0xFFF6EDF0)],
   );
 
   static const LinearGradient darkSurface = LinearGradient(
@@ -104,7 +122,7 @@ class TabangGradients {
   static const LinearGradient lightPage = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFFFFAF8), Color(0xFFF7F4EF), Color(0xFFFDF1ED)],
+    colors: [Color(0xFFFFFAFB), Color(0xFFF5EEF0), Color(0xFFFAF1F3)],
   );
 
   static const LinearGradient darkPage = LinearGradient(
@@ -116,7 +134,7 @@ class TabangGradients {
   static const LinearGradient lightEmpty = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFFFF8F6), Color(0xFFF8F5F0)],
+    colors: [Color(0xFFFFFAFB), Color(0xFFF5EEF0)],
   );
 
   static const LinearGradient darkEmpty = LinearGradient(
@@ -233,23 +251,23 @@ class TabangTheme {
           onSurface: isDark ? TabangColors.darkText : TabangColors.lightText,
           surfaceContainerLowest: isDark
               ? const Color(0xFF120E0D)
-              : Colors.white,
+              : TabangColors.lightSurface,
           surfaceContainerLow: isDark
               ? TabangColors.darkSurface
-              : const Color(0xFFFBF7F5),
+              : const Color(0xFFFAF3F4),
           surfaceContainer: isDark
               ? const Color(0xFF261F1D)
-              : const Color(0xFFF5F0EE),
+              : const Color(0xFFF4EBED),
           surfaceContainerHigh: isDark
               ? TabangColors.darkSurfaceAlt
-              : const Color(0xFFF0EAE8),
+              : const Color(0xFFEEE3E6),
           surfaceContainerHighest: isDark
               ? const Color(0xFF3A302D)
-              : const Color(0xFFEAE3E0),
+              : const Color(0xFFE8DBDF),
           onSurfaceVariant: isDark
               ? TabangColors.darkTextMuted
               : TabangColors.lightTextMuted,
-          outline: isDark ? const Color(0xFF6F5D56) : const Color(0xFFB8ADA8),
+          outline: isDark ? const Color(0xFF6F5D56) : const Color(0xFFB5A6AB),
           outlineVariant: isDark
               ? const Color(0xFF3A3330)
               : TabangColors.lightBorder,
@@ -297,78 +315,94 @@ class TabangTheme {
     return base.copyWith(
       textTheme: text.copyWith(
         headlineLarge: text.headlineLarge?.copyWith(
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
           letterSpacing: -0.8,
           color: scheme.onSurface,
         ),
         headlineMedium: text.headlineMedium?.copyWith(
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
           letterSpacing: -0.5,
           color: scheme.onSurface,
         ),
         headlineSmall: text.headlineSmall?.copyWith(
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
           letterSpacing: -0.3,
           color: scheme.onSurface,
         ),
         titleLarge: text.titleLarge?.copyWith(
-          fontWeight: FontWeight.w600,
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
           color: scheme.onSurface,
         ),
         titleMedium: text.titleMedium?.copyWith(
-          fontWeight: FontWeight.w600,
+          fontSize: 17,
+          fontWeight: FontWeight.w700,
+          color: scheme.onSurface,
+        ),
+        titleSmall: text.titleSmall?.copyWith(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
           color: scheme.onSurface,
         ),
         // Explicit sizes: the Material defaults are already reasonable, but
         // pinning them here stops platform/font fallback from shrinking copy
-        // on web and makes 12.5 px the floor for supporting text.
+        // on web and makes 14 px the floor for supporting text. Weights moved
+        // up to w500–w700 because thin, pale grey copy was hard to read on
+        // projectors and small phone screens.
         bodyLarge: text.bodyLarge?.copyWith(
-          fontSize: 16,
+          fontSize: 16.5,
+          fontWeight: FontWeight.w500,
           color: scheme.onSurface,
           height: 1.5,
         ),
         bodyMedium: text.bodyMedium?.copyWith(
-          fontSize: 14,
+          fontSize: 15.5,
+          fontWeight: FontWeight.w500,
           color: scheme.onSurface,
           height: 1.5,
         ),
         bodySmall: text.bodySmall?.copyWith(
-          fontSize: 12.5,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
           color: isDark
               ? TabangColors.darkTextMuted
               : TabangColors.lightTextMuted,
           height: 1.45,
         ),
         labelLarge: text.labelLarge?.copyWith(
-          fontSize: 14,
+          fontSize: 14.5,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.1,
         ),
         labelMedium: text.labelMedium?.copyWith(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w700,
         ),
         labelSmall: text.labelSmall?.copyWith(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
         ),
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: isDark ? TabangColors.darkSurface : Colors.white,
+        backgroundColor: isDark
+            ? TabangColors.darkSurface
+            : TabangColors.lightSurface,
         surfaceTintColor: Colors.transparent,
         foregroundColor: scheme.onSurface,
         elevation: 0,
         scrolledUnderElevation: 1,
         centerTitle: false,
         titleTextStyle: TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w700,
+          fontSize: 17.5,
+          fontWeight: FontWeight.w800,
           color: scheme.onSurface,
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         height: 74,
-        backgroundColor: isDark ? TabangColors.darkSurface : Colors.white,
+        backgroundColor: isDark
+            ? TabangColors.darkSurface
+            : TabangColors.lightSurface,
         surfaceTintColor: Colors.transparent,
         indicatorColor: isDark
             ? const Color(0xFF59201B)
@@ -388,8 +422,8 @@ class TabangTheme {
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
-            fontSize: 11.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
             color: selected
                 ? (isDark ? const Color(0xFFFFDAD4) : TabangColors.crimsonDark)
                 : (isDark
@@ -399,7 +433,9 @@ class TabangTheme {
         }),
       ),
       navigationRailTheme: NavigationRailThemeData(
-        backgroundColor: isDark ? TabangColors.darkSurface : Colors.white,
+        backgroundColor: isDark
+            ? TabangColors.darkSurface
+            : TabangColors.lightSurface,
         indicatorColor: isDark
             ? const Color(0xFF59201B)
             : TabangColors.crimsonSoft,
@@ -408,24 +444,27 @@ class TabangTheme {
         ),
         unselectedIconTheme: IconThemeData(color: scheme.onSurfaceVariant),
         selectedLabelTextStyle: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w700,
+          fontSize: 13,
+          fontWeight: FontWeight.w800,
           color: isDark ? const Color(0xFFFFDAD4) : TabangColors.crimsonDark,
         ),
         unselectedLabelTextStyle: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w500,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
           color: scheme.onSurfaceVariant,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 44),
+          minimumSize: const Size(0, 46),
           padding: const EdgeInsets.symmetric(
             horizontal: TabangSpace.xl,
-            vertical: TabangSpace.md,
+            vertical: 13,
           ),
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          textStyle: const TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(TabangRadius.sm),
           ),
@@ -433,7 +472,7 @@ class TabangTheme {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
-          minimumSize: const Size(40, 40),
+          minimumSize: const Size(42, 42),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(TabangRadius.sm),
           ),
@@ -486,19 +525,23 @@ class TabangTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: isDark ? TabangColors.darkSurfaceAlt : Colors.white,
+        fillColor: isDark
+            ? TabangColors.darkSurfaceAlt
+            : TabangColors.lightSurface,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: TabangSpace.lg,
           vertical: TabangSpace.md,
         ),
         hintStyle: TextStyle(
-          fontSize: 13,
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
           color: isDark
               ? TabangColors.darkTextMuted
               : TabangColors.lightTextMuted,
         ),
         labelStyle: TextStyle(
-          fontSize: 13,
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
           color: isDark
               ? TabangColors.darkTextMuted
               : TabangColors.lightTextMuted,
@@ -531,13 +574,17 @@ class TabangTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           elevation: 0,
+          minimumSize: const Size(0, 46),
           backgroundColor: TabangColors.crimson,
           foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(
             horizontal: TabangSpace.xl,
-            vertical: TabangSpace.md,
+            vertical: 13,
           ),
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(TabangRadius.sm),
           ),
@@ -546,16 +593,20 @@ class TabangTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: scheme.onSurface,
+          minimumSize: const Size(0, 46),
           padding: const EdgeInsets.symmetric(
             horizontal: TabangSpace.xl,
-            vertical: TabangSpace.md,
+            vertical: 13,
           ),
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+          ),
           // Outlined buttons need a stronger outline than a card divider; at
           // 1 px and #4A403C they read as disabled against dark surfaces.
           side: BorderSide(
-            color: isDark ? const Color(0xFF7D6A63) : const Color(0xFFCFC4BE),
-            width: 1.2,
+            color: isDark ? const Color(0xFF7D6A63) : const Color(0xFFC4B6BA),
+            width: 1.3,
           ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(TabangRadius.sm),
@@ -564,8 +615,15 @@ class TabangTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: TabangColors.crimson,
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          foregroundColor: isDark
+              ? const Color(0xFFFFB4A8)
+              : TabangColors.crimson,
+          minimumSize: const Size(0, 42),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          textStyle: const TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(TabangRadius.xs),
           ),
@@ -577,8 +635,8 @@ class TabangTheme {
             ? TabangColors.darkSurfaceAlt
             : TabangColors.lightSurfaceAlt,
         labelStyle: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
           color: scheme.onSurface,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -587,16 +645,33 @@ class TabangTheme {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: isDark ? TabangColors.darkSurface : Colors.white,
+        elevation: 12,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.88 : 0.52),
+        backgroundColor: isDark
+            ? TabangColors.darkSurface
+            : TabangColors.lightSurface,
         surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(TabangRadius.lg),
         ),
         titleTextStyle: TextStyle(
-          fontSize: 17,
-          fontWeight: FontWeight.w700,
+          fontSize: 18.5,
+          fontWeight: FontWeight.w800,
           color: scheme.onSurface,
         ),
+        contentTextStyle: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          height: 1.5,
+          color: isDark
+              ? TabangColors.darkTextMuted
+              : TabangColors.lightTextMuted,
+        ),
+        // Default dialogs keep a clear gap between the body and their buttons.
+        // Key dialogs use TabangDialogActions so Cancel and the primary action
+        // sit at opposite ends instead of shoulder to shoulder.
+        actionsPadding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
@@ -604,7 +679,8 @@ class TabangTheme {
             ? TabangColors.darkSurfaceAlt
             : TabangColors.lightText,
         contentTextStyle: TextStyle(
-          fontSize: 13,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
           color: isDark ? TabangColors.darkText : Colors.white,
         ),
         shape: RoundedRectangleBorder(
@@ -617,7 +693,7 @@ class TabangTheme {
           borderRadius: BorderRadius.circular(TabangRadius.xs),
         ),
         textStyle: TextStyle(
-          fontSize: 11,
+          fontSize: 13,
           color: isDark ? TabangColors.darkText : Colors.white,
         ),
       ),

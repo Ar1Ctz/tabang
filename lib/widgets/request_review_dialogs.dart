@@ -3,8 +3,94 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../core/repository.dart';
 import '../theme.dart';
+import 'card_actions.dart';
 import 'common.dart';
 import 'request_document_list.dart';
+
+/// Shared footer for the Operations map, request queue and booked slots.
+/// Keep secondary tools apart from decisions; never compress the button labels.
+class RequestDialogActions extends StatelessWidget {
+  const RequestDialogActions({
+    super.key,
+    required this.width,
+    this.onRequester,
+    this.printAction,
+    this.onReject,
+    this.primary,
+  });
+
+  final double width;
+  final VoidCallback? onRequester, onReject;
+  final Widget? printAction, primary;
+
+  static final textStyle = TextButton.styleFrom(
+    minimumSize: const Size(0, 40),
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final tools = <Widget>[
+      if (printAction != null) printAction!,
+      if (onRequester != null)
+        TextButton(
+          style: textStyle,
+          onPressed: onRequester,
+          child: const Text('Requester details'),
+        ),
+    ];
+    final close = TextButton(
+      style: textStyle.copyWith(
+        foregroundColor: WidgetStatePropertyAll(context.textColor),
+      ),
+      onPressed: () => Navigator.pop(context),
+      child: const Text('Close'),
+    );
+    final reject = onReject == null
+        ? null
+        : TextButton(
+            style: textStyle.copyWith(
+              foregroundColor: WidgetStatePropertyAll(
+                context.isDark
+                    ? TabangColors.dangerOnDark
+                    : TabangColors.danger,
+              ),
+            ),
+            onPressed: onReject,
+            child: const Text('Reject'),
+          );
+    // Short dialogs need only one line. On phones move tools above decisions
+    // so Close and Reject still sit at opposite ends.
+    final separateTools =
+        tools.isNotEmpty &&
+        (primary != null ||
+            printAction != null ||
+            (reject != null &&
+                MediaQuery.sizeOf(context).width <
+                    420 * MediaQuery.textScalerOf(context).scale(1)));
+    return SizedBox(
+      width: width,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (separateTools) ...[
+            SpacedCardActions(children: tools),
+            Divider(height: 16, color: context.border),
+          ],
+          SpacedCardActions(
+            children: [
+              if (!separateTools) ...tools,
+              if (primary != null && reject != null) reject,
+              close,
+              if (primary != null) primary! else if (reject != null) reject,
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// Sends the requester a chapter message about their request.
 ///
@@ -71,7 +157,11 @@ Future<void> showVerifyRequestDialog(
                 ),
               ),
               const SizedBox(height: 4),
-              RequestDocumentList(documents: request.documents, dense: true),
+              RequestDocumentList(
+                documents: request.documents,
+                dense: true,
+                allowPrint: true,
+              ),
               if (request.scheduledFor != null) ...[
                 const SizedBox(height: TabangSpace.sm),
                 Text(
@@ -94,6 +184,7 @@ Future<void> showVerifyRequestDialog(
           ),
         ),
       ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(dialogContext),
@@ -114,7 +205,7 @@ Future<void> showVerifyRequestDialog(
                 request,
                 'Your request ${request.id} (${request.bloodType.label} '
                 '${request.component.label}) has been verified. '
-                '${request.scheduledFor == null ? 'The chapter will confirm the details here.' : 'Your appointment is confirmed; please open Requests for the details.'}',
+                '${request.scheduledFor == null ? 'The chapter will confirm the details here.' : 'Your appointment is confirmed. Open Requests for the details.'}',
               );
             }
             Navigator.pop(dialogContext);
@@ -139,10 +230,10 @@ Future<void> showVerifyRequestDialog(
                             TabangSnackBar(
                               content: Text(
                                 reverted
-                                    ? 'Verification undone; ${request.id} is '
+                                    ? 'Verification undone. ${request.id} is '
                                           'back in review.'
-                                    : 'Could not undo the verification; '
-                                          'fulfilment may have started.',
+                                    : 'Could not undo the verification. '
+                                          'Fulfilment may have started.',
                               ),
                             ),
                           );
@@ -201,6 +292,7 @@ Future<void> showRejectRequestDialog(
           ],
         ),
       ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(dialogContext),

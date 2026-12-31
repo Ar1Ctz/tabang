@@ -1,7 +1,14 @@
 import 'dart:math' as math;
 
+import 'package:latlong2/latlong.dart';
+
+import 'digos_geodata.dart';
 import 'eligibility.dart';
 import 'models.dart';
+import 'register_columns.dart';
+import 'wire.dart';
+
+part 'repository_state.dart';
 
 /// The 26 barangays of Digos City, Davao del Sur.
 ///
@@ -64,6 +71,7 @@ class DigosBarangays {
       'kapataganrizal': 'Kapatagan',
       'lungag': 'Lungag',
       'mahayahay': 'Mahayahay',
+      'mahayhay': 'Mahayahay', // Spelling in the boundary dataset.
       'matti': 'Matti',
       'ruparan': 'Ruparan',
       'sanagustin': 'San Agustin',
@@ -75,6 +83,7 @@ class DigosBarangays {
       'sinawilan': 'Sinawilan',
       'soong': 'Soong',
       'tiguman': 'Tiguman',
+      'tigoman': 'Tiguman', // Spelling in the boundary dataset.
       'tresdemayo': 'Tres De Mayo',
       'zone1': 'Zone 1',
       'zone1pob': 'Zone 1',
@@ -101,6 +110,37 @@ class DigosFacilities {
     'Digos Provincial Hospital',
     'Digos Doctors Hospital',
   ];
+
+  static const maxNameLength = 100;
+  static const maxNoteLength = 200;
+
+  static String _nameKey(String name) => name.toLowerCase().replaceAll(
+    RegExp(r'[^\p{L}\p{N}]', unicode: true),
+    '',
+  );
+
+  // Both fields are public after review. Reject handles, links, email and
+  // phone numbers (including formatted seven-digit local landlines).
+  static final _contact = RegExp(
+    r'[@＠]|https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|(?:\p{Nd}[\s\p{P}+]*){6}\p{Nd}',
+    unicode: true,
+    caseSensitive: false,
+  );
+
+  /// True OSM coordinates, like the drive picker's saved venue. The bundled
+  /// city perimeter is hand-traced, so match DigosVectorMap.toMapFrame's
+  /// (33, 205) pixel calibration at zoom 15.82 before testing containment.
+  static bool isInDigos(double lat, double lng) {
+    if (!lat.isFinite || !lng.isFinite || lat.abs() > 90 || lng.abs() > 180) {
+      return false;
+    }
+    final degreesPerPixel = 156543.03392 / math.pow(2, 15.82) / 111319.49;
+    final point = LatLng(
+      lat - 205 * degreesPerPixel * math.cos(lat * math.pi / 180),
+      lng + 33 * degreesPerPixel,
+    );
+    return DigosGeoData.isPointInPolygon(point, DigosGeoData.cityRing);
+  }
 }
 
 /// In-memory data store for the TABANG prototype.
@@ -129,8 +169,26 @@ class TabangRepository {
   final List<UserReport> _reports = [];
   final List<ActivityEvent> _activity = [];
   final List<BloodDrive> _drives = [];
+  final List<FacilityRequest> _pendingFacilities = [];
+  final List<FacilityRequest> _approvedFacilities = [];
   final List<ContentItem> _content = [];
   final List<DonorApplication> _donorApplications = [];
+
+  /// Staff-only chapter donor register, aligned with the Red Cross donor
+  /// list. Entries are appended automatically when a donation is recorded.
+  final List<DonationRegisterEntry> _donationRegister = [];
+  final List<RegisterExportRecord> _registerExports = [];
+  final List<RegisterExportRecord> _personalExports = [];
+  int _nextRegisterNumber = 1;
+  int _nextRegisterExportNumber = 1;
+
+  /// Table columns an admin saved as the chapter default for the donor
+  /// register, or null while the built-in views are the default.
+  List<RegisterColumn>? _registerDefaultColumns;
+
+  /// Each staff member's own column choice for the donor register table,
+  /// keyed by user id. A personal choice never changes anyone else's table.
+  final Map<String, List<RegisterColumn>> _registerUserColumns = {};
 
   /// Admin-editable denominators for the readiness score. The score itself is
   /// always computed from live data; only these planning targets are settable.
@@ -153,7 +211,40 @@ class TabangRepository {
 
   void addListener(void Function() fn) => _listeners.add(fn);
   void removeListener(void Function() fn) => _listeners.remove(fn);
+  // Only the outermost action is sent. Nested inventory and chat effects
+  // are recomputed atomically by the same domain methods on the server.
+  void Function(String, Json)? onCommand;
+  void Function()? onLogout;
+  String? operationId;
+  int changes = 0;
+  bool _inside = false;
+  static String _newOperationId() {
+    final random = math.Random.secure();
+    return List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  T _execute<T>(String name, Json args, T Function() run) {
+    if (onCommand == null || _inside) return run();
+    _inside = true;
+    final before = changes;
+    operationId = _newOperationId();
+    try {
+      final result = run();
+      if (changes != before) {
+        onCommand!(name, {'operationId': operationId, ...args});
+      }
+      return result;
+    } finally {
+      _inside = false;
+      operationId = null;
+    }
+  }
+
   void _notify() {
+    changes++;
     for (final fn in List.of(_listeners)) {
       fn();
     }
@@ -167,6 +258,62 @@ class TabangRepository {
   List<RequestResponse> get responses => List.unmodifiable(_responses);
   List<ChatThread> get threads => List.unmodifiable(_threads);
   List<UserReport> get reports => List.unmodifiable(_reports);
+
+  /// Chapter donor register, newest donation first. Staff-only projection:
+  /// non-staff views receive an empty list from `viewFor`.
+  ///
+  /// Donor columns (name, age on the donation date, sex, blood type, address
+  /// and contact) are read from the linked donor account each time, so the
+  /// ledger is always 1:1 with the back-end donor record instead of a stored
+  /// copy that drifts after a profile edit.
+  List<DonationRegisterEntry> get donationRegister {
+    final list =
+        _donationRegister.map((entry) {
+          final donor = userById(entry.donorId);
+          return donor == null
+              ? entry
+              : _alignedRegisterEntry(entry, donor).copyWith(account: donor);
+        }).toList()..sort((a, b) {
+          final byDate = b.donatedAt.compareTo(a.donatedAt);
+          return byDate != 0 ? byDate : b.id.compareTo(a.id);
+        });
+    return List.unmodifiable(list);
+  }
+
+  /// The Donor No. the Donation log lists for [user] (`PRC8002-26…`).
+  ///
+  /// The number lives on the register rows, so accounts show the same value
+  /// as the ledger; a donor with no recorded donation yet gets the number the
+  /// first entry would be filed under.
+  String donorNumberFor(AppUser user) => _donorNumberFor(user);
+
+  List<RegisterExportRecord> get registerExports => List.unmodifiable(
+    staffExports.where((e) => e.source == ExportSource.register),
+  );
+
+  List<RegisterExportRecord> get staffExports =>
+      currentUser?.role.isAdminSide == true
+      ? _sortedExports(_registerExports)
+      : const [];
+
+  List<RegisterExportRecord> get personalExports {
+    final actor = currentUser;
+    if (actor == null || actor.role.isAdminSide) return const [];
+    return _sortedExports(
+      _personalExports.where((e) => e.exportedById == actor.id),
+    );
+  }
+
+  List<RegisterExportRecord> _sortedExports(
+    Iterable<RegisterExportRecord> records,
+  ) {
+    final list = [...records]
+      ..sort((a, b) {
+        final byTime = b.exportedAt.compareTo(a.exportedAt);
+        return byTime != 0 ? byTime : b.id.compareTo(a.id);
+      });
+    return List.unmodifiable(list);
+  }
 
   /// Drives the donor-facing surfaces may show: approved and still scheduled.
   /// Proposed, rejected and cancelled drives stay in [allDrives] so staff can
@@ -518,13 +665,17 @@ class TabangRepository {
   /// "I'm active" button call this so the automatic "away" rule resets.
   /// Signing in alone deliberately does not: a returning donor sees the away
   /// notice and chooses to come back.
-  void markActive(String userId) {
+  void markActive(String userId) =>
+      _execute('markActive', {'userId': userId}, () => _markActive(userId));
+
+  void _markActive(String userId) {
     final user = userById(userId);
     if (user == null) return;
     updateUser(user.copyWith(lastActiveAt: DateTime.now()));
   }
 
   void signOut() {
+    onLogout?.call();
     currentUser = null;
     _notify();
   }
@@ -563,6 +714,16 @@ class TabangRepository {
           : AccountStatus.verified,
     );
     _users.add(user);
+    if (role.isAdminSide) {
+      final index = _threads.indexWhere((t) => t.id == staffRoomId);
+      if (index >= 0) {
+        final room = _threads[index];
+        _threads[index] = readChatThread({
+          ...encodeValue(room) as Json,
+          'memberIds': [...room.memberIds, user.id],
+        });
+      }
+    }
     _notify();
     return user;
   }
@@ -578,17 +739,26 @@ class TabangRepository {
   }
 
   /// Marks the post-registration walkthrough as seen.
-  void completeOnboarding(String userId) {
+  void completeOnboarding(String userId) => _execute('completeOnboarding', {
+    'userId': userId,
+  }, () => _completeOnboarding(userId));
+
+  void _completeOnboarding(String userId) {
     final user = userById(userId);
     if (user == null || user.onboardingCompleted) return;
     updateUser(user.copyWith(onboardingCompleted: true));
   }
 
-  void updateUser(AppUser updated) {
+  void updateUser(AppUser updated) =>
+      _execute('updateUser', {'updated': updated}, () => _updateUser(updated));
+
+  void _updateUser(AppUser updated) {
     final index = _users.indexWhere((u) => u.id == updated.id);
     if (index == -1) return;
     _users[index] = updated;
     if (currentUser?.id == updated.id) currentUser = updated;
+    // Keep every register row for this donor in step with the account record.
+    _syncRegisterDonor(updated);
     _notify();
   }
 
@@ -598,6 +768,29 @@ class TabangRepository {
   /// blood card before the profile appears in the matching directory. The
   /// method refuses accounts that are already donors or are staff/admin.
   bool upgradeToDonor({
+    required String userId,
+    // Nullable: many walk-in applicants do not know their type yet and are
+    // typed at the chapter during screening.
+    required BloodType? bloodType,
+    required DateTime birthDate,
+    required double weightKg,
+  }) => _execute(
+    'upgradeToDonor',
+    {
+      'userId': userId,
+      'bloodType': bloodType,
+      'birthDate': birthDate,
+      'weightKg': weightKg,
+    },
+    () => _upgradeToDonor(
+      userId: userId,
+      bloodType: bloodType,
+      birthDate: birthDate,
+      weightKg: weightKg,
+    ),
+  );
+
+  bool _upgradeToDonor({
     required String userId,
     // Nullable: many walk-in applicants do not know their type yet and are
     // typed at the chapter during screening.
@@ -629,7 +822,13 @@ class TabangRepository {
     return true;
   }
 
-  void setDonorAvailability(String userId, bool isAvailable) {
+  void setDonorAvailability(String userId, bool isAvailable) => _execute(
+    'setDonorAvailability',
+    {'userId': userId, 'isAvailable': isAvailable},
+    () => _setDonorAvailability(userId, isAvailable),
+  );
+
+  void _setDonorAvailability(String userId, bool isAvailable) {
     final user = userById(userId);
     if (user == null) return;
     // Touching the switch counts as activity, so turning availability back on
@@ -646,6 +845,16 @@ class TabangRepository {
   /// locked out of everything, and the stored list keeps a stable component
   /// order so the UI and the audit trail read consistently.
   bool setDonorComponents(
+    String userId, {
+    required List<BloodComponent> components,
+    required String actorId,
+  }) => _execute(
+    'setDonorComponents',
+    {'userId': userId, 'components': components, 'actorId': actorId},
+    () => _setDonorComponents(userId, components: components, actorId: actorId),
+  );
+
+  bool _setDonorComponents(
     String userId, {
     required List<BloodComponent> components,
     required String actorId,
@@ -681,18 +890,30 @@ class TabangRepository {
     String userId, {
     DateTime? at,
     BloodComponent? component,
+  }) => _execute('recordDonation', {
+    'userId': userId,
+    'at': at,
+    'component': component,
+  }, () => _recordDonation(userId, at: at, component: component));
+
+  void _recordDonation(
+    String userId, {
+    DateTime? at,
+    BloodComponent? component,
   }) {
     final user = userById(userId);
     if (user == null) return;
     final recordedComponent =
         component ?? user.lastDonationComponent ?? BloodComponent.packedRbc;
+    final donatedAt = at ?? DateTime.now();
     updateUser(
       user.copyWith(
-        lastDonationDate: at ?? DateTime.now(),
+        lastDonationDate: donatedAt,
         lastDonationComponent: recordedComponent,
         totalDonations: user.totalDonations + 1,
       ),
     );
+    _appendRegisterEntry(user, recordedComponent, donatedAt);
     _logActivity(
       kind: ActivityKind.donation,
       actorId: currentUser?.id ?? staffAccountId,
@@ -712,6 +933,24 @@ class TabangRepository {
     String userId, {
     required DateTime lastDonationDate,
     BloodComponent? component,
+  }) => _execute(
+    'updateDonationWindow',
+    {
+      'userId': userId,
+      'lastDonationDate': lastDonationDate,
+      'component': component,
+    },
+    () => _updateDonationWindow(
+      userId,
+      lastDonationDate: lastDonationDate,
+      component: component,
+    ),
+  );
+
+  void _updateDonationWindow(
+    String userId, {
+    required DateTime lastDonationDate,
+    BloodComponent? component,
   }) {
     final user = userById(userId);
     if (user == null) return;
@@ -721,6 +960,7 @@ class TabangRepository {
         lastDonationComponent: component ?? user.lastDonationComponent,
       ),
     );
+    _correctRegisterWindow(userId, lastDonationDate, component);
     _logActivity(
       kind: ActivityKind.donationWindow,
       actorId: currentUser?.id ?? staffAccountId,
@@ -731,7 +971,534 @@ class TabangRepository {
     );
   }
 
-  void setUserStatus(String userId, AccountStatus status, {String? reason}) {
+  // ----------------------------------------------------- donor register
+
+  static const List<String> _seedRegisterSites = [
+    'Digos City Gym Blood Drive',
+    'Chapter Community Drive',
+    'Barangay Mobile Blood Drive',
+    'Chapter walk-in',
+  ];
+
+  /// Gaps in days between seeded donations. Every value stays above the
+  /// 84-day red-cell cooldown, most sit inside a year (REGULAR) and the two
+  /// long gaps produce an occasional NON-REGULAR lapse.
+  static const List<int> _registerSeedGaps = [
+    92,
+    98,
+    105,
+    112,
+    119,
+    126,
+    133,
+    140,
+    147,
+    154,
+    168,
+    182,
+    196,
+    210,
+    238,
+    378,
+    412,
+  ];
+
+  /// Weighted component mix for seeded history. Red cells dominate, with
+  /// occasional whole blood, plasma and platelet donations so the register's
+  /// Component column does not repeat a fixed four-step cycle.
+  static const List<BloodComponent> _registerSeedComponents = [
+    BloodComponent.packedRbc,
+    BloodComponent.packedRbc,
+    BloodComponent.wholeBlood,
+    BloodComponent.packedRbc,
+    BloodComponent.plasma,
+    BloodComponent.packedRbc,
+    BloodComponent.wholeBlood,
+    BloodComponent.platelets,
+    BloodComponent.packedRbc,
+    BloodComponent.wholeBlood,
+    BloodComponent.plasma,
+    BloodComponent.packedRbc,
+    BloodComponent.platelets,
+    BloodComponent.packedRbc,
+    BloodComponent.wholeBlood,
+    BloodComponent.plasma,
+    BloodComponent.packedRbc,
+    BloodComponent.wholeBlood,
+    BloodComponent.platelets,
+    BloodComponent.packedRbc,
+  ];
+
+  static int _dayKey(DateTime at) => at.year * 10000 + at.month * 100 + at.day;
+
+  String _registerId(int number) =>
+      'DON-REG-${number.toString().padLeft(4, '0')}';
+
+  static int? _registerAgeOn(DateTime? birthDate, DateTime at) {
+    if (birthDate == null) return null;
+    var age = at.year - birthDate.year;
+    if (at.month < birthDate.month ||
+        (at.month == birthDate.month && at.day < birthDate.day)) {
+      age--;
+    }
+    return age;
+  }
+
+  /// `LAST, FIRST MIDDLE` in capitals, matching the chapter list's column B.
+  static String _registerName(AppUser user) {
+    final first = user.firstName.trim().toUpperCase();
+    final middle = (user.middleName ?? '').trim().toUpperCase();
+    final given = middle.isEmpty ? first : '$first $middle';
+    return '${user.lastName.trim().toUpperCase()}, $given';
+  }
+
+  static String _registerAddress(String barangay) {
+    final clean = barangay.trim();
+    return clean.isEmpty
+        ? 'Digos City, Davao del Sur'
+        : '$clean, Digos City, Davao del Sur';
+  }
+
+  static String _registerContact(String phone) {
+    final clean = phone.trim();
+    return clean.isEmpty ? 'N/A' : clean;
+  }
+
+  /// The prototype does not store sex, so seeded/recorded register rows use a
+  /// stable synthetic code derived from the account id. It is never inferred
+  /// from a name.
+  static String _syntheticSex(AppUser user) {
+    final digits = int.tryParse(user.id.replaceAll(RegExp(r'\D'), ''));
+    final seed = digits ?? user.id.codeUnits.fold<int>(0, (a, b) => a + b);
+    return seed.isEven ? 'F' : 'M';
+  }
+
+  /// Projects one ledger row onto its donor account. Donation facts (date,
+  /// component, site, remarks, count code, class, donor number) stay as
+  /// recorded on the row; the donor's identity columns always come from the
+  /// account so a profile edit is reflected on every row of that donor.
+  static DonationRegisterEntry _alignedRegisterEntry(
+    DonationRegisterEntry entry,
+    AppUser user,
+  ) {
+    final name = _registerName(user);
+    final age = _registerAgeOn(user.birthDate, entry.donatedAt) ?? entry.age;
+    final sex = _syntheticSex(user);
+    final bloodType = user.bloodType ?? entry.bloodType;
+    final address = _registerAddress(user.barangay);
+    final contact = _registerContact(user.phone);
+    if (entry.donorName == name &&
+        entry.age == age &&
+        entry.sex == sex &&
+        entry.bloodType == bloodType &&
+        entry.address == address &&
+        entry.contact == contact) {
+      return entry;
+    }
+    return entry.copyWith(
+      donorName: name,
+      age: age,
+      sex: sex,
+      bloodType: bloodType,
+      address: address,
+      contact: contact,
+    );
+  }
+
+  /// Writes the account's current identity columns back onto every stored
+  /// ledger row for that donor, so the persisted snapshot stays aligned.
+  void _syncRegisterDonor(AppUser user) {
+    for (var i = 0; i < _donationRegister.length; i++) {
+      final entry = _donationRegister[i];
+      if (entry.donorId != user.id) continue;
+      final aligned = _alignedRegisterEntry(entry, user);
+      if (!identical(aligned, entry)) _donationRegister[i] = aligned;
+    }
+  }
+
+  static String _donorNumberForIndex(int index) =>
+      'PRC8002-26${(index + 1).toString().padLeft(6, '0')}';
+
+  String _donorNumberFor(AppUser user) {
+    for (final entry in _donationRegister) {
+      if (entry.donorId == user.id) return entry.donorNumber;
+    }
+    final index = _users.indexWhere((u) => u.id == user.id);
+    return _donorNumberForIndex(index < 0 ? _users.length : index);
+  }
+
+  /// Recomputes the cumulative count and donor class columns after an entry
+  /// is appended or a donation date is corrected. A donor is `NEW` on the
+  /// first donation, `REGULAR` when the next donation lands within 365 days
+  /// of the previous one, and `NON-REGULAR` after a longer gap.
+  void _recomputeRegisterFor(String donorId) {
+    final list =
+        _donationRegister.where((entry) => entry.donorId == donorId).toList()
+          ..sort((a, b) => a.donatedAt.compareTo(b.donatedAt));
+    for (var i = 0; i < list.length; i++) {
+      final entry = list[i];
+      final String donorClass;
+      if (i == 0) {
+        donorClass = 'NEW';
+      } else {
+        final gap = entry.donatedAt.difference(list[i - 1].donatedAt).inDays;
+        donorClass = gap <= 365 ? 'REGULAR' : 'NON-REGULAR';
+      }
+      final updated = entry.copyWith(
+        statusCode: donationCountCode(i + 1),
+        donorClass: donorClass,
+      );
+      if (updated.statusCode != entry.statusCode ||
+          updated.donorClass != entry.donorClass) {
+        final at = _donationRegister.indexOf(entry);
+        if (at != -1) _donationRegister[at] = updated;
+      }
+    }
+  }
+
+  /// Generates one deterministic synthetic ledger per seeded donor from the
+  /// donor's total and latest donation, so the register starts in step with
+  /// the existing accounts and inventory.
+  ///
+  /// Histories are built backwards from the latest donation with realistic
+  /// 89+ day gaps, varied components and sites, one visit per calendar day
+  /// across the whole chapter, and a registration date that always precedes
+  /// the donor's first recorded donation.
+  void _seedDonationRegisterFromUsers() {
+    _donationRegister.clear();
+    _nextRegisterNumber = 1;
+    final usedDays = <int>{
+      for (final user in _users)
+        if (user.role == UserRole.donor && user.lastDonationDate != null)
+          _dayKey(user.lastDonationDate!),
+    };
+    for (var i = 0; i < _users.length; i++) {
+      final user = _users[i];
+      if (user.role != UserRole.donor) continue;
+      final last = user.lastDonationDate;
+      if (last == null || user.totalDonations <= 0) continue;
+      final count = user.totalDonations.clamp(1, 60);
+      final donorNumber = _donorNumberForIndex(i);
+      var date = last;
+      for (var n = 0; n < count; n++) {
+        if (n > 0) {
+          final pool =
+              _registerSeedGaps[(i * 5 + n * 7) % _registerSeedGaps.length];
+          final jitter = ((i * 3 + n * 5) % 7) - 3;
+          final extra = (n ~/ _registerSeedGaps.length) * 9;
+          date = date.subtract(Duration(days: pool + jitter + extra));
+          // One donation per calendar day across the chapter.
+          while (usedDays.contains(_dayKey(date))) {
+            date = date.subtract(const Duration(days: 1));
+          }
+        }
+        usedDays.add(_dayKey(date));
+        final component = n == 0
+            ? (user.lastDonationComponent ?? BloodComponent.packedRbc)
+            : _registerSeedComponents[(i * 7 + n * 11 + (i * n) % 5) %
+                  _registerSeedComponents.length];
+        final siteIndex =
+            (i * 2 + n * 3 + (n ~/ 2)) % _seedRegisterSites.length;
+        final site = _seedRegisterSites[siteIndex];
+        final siteKind = site == 'Chapter walk-in'
+            ? DonationSiteKind.walkIn
+            : DonationSiteKind.drive;
+        _donationRegister.add(
+          DonationRegisterEntry(
+            id: _registerId(_nextRegisterNumber++),
+            donorId: user.id,
+            donatedAt: date,
+            donorName: _registerName(user),
+            age: _registerAgeOn(user.birthDate, date),
+            sex: _syntheticSex(user),
+            donorNumber: donorNumber,
+            bloodType: user.bloodType ?? BloodType.oPos,
+            component: component,
+            site: site,
+            siteKind: siteKind,
+            remarks: 'NR',
+            statusCode: '1ST',
+            donorClass: 'NEW',
+            address: _registerAddress(user.barangay),
+            contact: _registerContact(user.phone),
+          ),
+        );
+      }
+      // The account must exist before its first recorded donation. Keep an
+      // earlier registration date as seeded; otherwise move it just ahead of
+      // the oldest row so long donor histories stay consistent.
+      final earliest = date;
+      final buffer = 12 + (i % 23);
+      final needed = earliest.subtract(Duration(days: buffer));
+      if (!user.registeredOn.isBefore(needed)) {
+        _users[i] = user.copyWith(registeredOn: needed);
+      }
+      _recomputeRegisterFor(user.id);
+    }
+    _donationRegister.sort((a, b) => b.donatedAt.compareTo(a.donatedAt));
+  }
+
+  void _appendRegisterEntry(
+    AppUser user,
+    BloodComponent component,
+    DateTime donatedAt,
+  ) {
+    _donationRegister.add(
+      DonationRegisterEntry(
+        id: _registerId(_nextRegisterNumber++),
+        donorId: user.id,
+        donatedAt: donatedAt,
+        donorName: _registerName(user),
+        age: _registerAgeOn(user.birthDate, donatedAt),
+        sex: _syntheticSex(user),
+        donorNumber: _donorNumberFor(user),
+        bloodType: user.bloodType ?? BloodType.oPos,
+        component: component,
+        site: 'Chapter walk-in',
+        siteKind: DonationSiteKind.walkIn,
+        remarks: 'NR',
+        statusCode: '1ST',
+        donorClass: 'NEW',
+        address: _registerAddress(user.barangay),
+        contact: _registerContact(user.phone),
+      ),
+    );
+    _recomputeRegisterFor(user.id);
+  }
+
+  /// Keeps the latest ledger row aligned when staff correct a donation window
+  /// without counting a second donation.
+  void _correctRegisterWindow(
+    String userId,
+    DateTime donatedAt,
+    BloodComponent? component,
+  ) {
+    final rows =
+        _donationRegister.where((entry) => entry.donorId == userId).toList()
+          ..sort((a, b) => b.donatedAt.compareTo(a.donatedAt));
+    if (rows.isEmpty) return;
+    final latest = rows.first;
+    final at = _donationRegister.indexOf(latest);
+    if (at == -1) return;
+    _donationRegister[at] = latest.copyWith(
+      donatedAt: donatedAt,
+      component: component ?? latest.component,
+    );
+    _recomputeRegisterFor(userId);
+  }
+
+  /// The chapter-default donor register columns set by an admin, or null
+  /// when the three built-in views are the default.
+  List<RegisterColumn>? get registerDefaultColumns => _registerDefaultColumns;
+
+  /// The staff member's own table columns, or null when they follow the
+  /// chapter default (or the built-in views).
+  List<RegisterColumn>? registerColumnsFor(String userId) =>
+      _registerUserColumns[userId];
+
+  /// Saves [userId]'s own donor register columns. Passing null or an empty
+  /// list clears the personal choice so the table follows the default again.
+  void setRegisterColumns(String userId, List<RegisterColumn>? columns) =>
+      _execute('setRegisterColumns', {
+        'userId': userId,
+        'columns': columns == null ? null : registerColumnNames(columns),
+      }, () => _setRegisterColumns(userId, columns));
+
+  void _setRegisterColumns(String userId, List<RegisterColumn>? columns) {
+    final actor = currentUser;
+    if (actor == null || !actor.role.isAdminSide || actor.id != userId) return;
+    final names = columns == null ? null : registerColumnNames(columns);
+    if (names == null || names.isEmpty) {
+      if (_registerUserColumns.remove(userId) == null) return;
+    } else {
+      _registerUserColumns[userId] = List.unmodifiable(
+        RegisterColumn.values.where((c) => names.contains(c.name)),
+      );
+    }
+    _notify();
+  }
+
+  /// Admin-only: saves the chapter-default donor register columns for every
+  /// staff member who has not picked their own. An empty list restores the
+  /// built-in views as the default.
+  void setRegisterDefaultColumns(List<RegisterColumn> columns) => _execute(
+    'setRegisterDefaultColumns',
+    {'columns': registerColumnNames(columns)},
+    () => _setRegisterDefaultColumns(columns),
+  );
+
+  void _setRegisterDefaultColumns(List<RegisterColumn> columns) {
+    final actor = currentUser;
+    if (actor == null || !actor.role.canManageStaff) return;
+    final names = registerColumnNames(columns);
+    final next = names.isEmpty
+        ? null
+        : List<RegisterColumn>.unmodifiable(
+            RegisterColumn.values.where((c) => names.contains(c.name)),
+          );
+    final current = _registerDefaultColumns;
+    final unchanged =
+        current != null &&
+        next != null &&
+        current.length == next.length &&
+        Iterable<int>.generate(current.length)
+            .every((i) => current[i] == next[i]);
+    if (unchanged || (current == null && next == null)) return;
+    _registerDefaultColumns = next;
+    _notify();
+  }
+
+  /// Records a register output (print/PDF, Excel or CSV) in the back-end
+  /// snapshot. Only chapter staff can add entries; returns false otherwise.
+  bool logRegisterExport({
+    required RegisterExportFormat format,
+    required String fileName,
+    required int rowCount,
+    String scope = 'All records',
+    List<String> rowIds = const [],
+    List<String> columns = const [],
+    PrintPaper? paper,
+    bool? landscape,
+    ExportAction? action,
+  }) => _execute(
+    'logRegisterExport',
+    {
+      'format': format,
+      'fileName': fileName,
+      'rowCount': rowCount,
+      'scope': scope,
+      'rowIds': rowIds,
+      'columns': columns,
+      'paper': paper?.name,
+      'landscape': landscape,
+      'action': action?.name,
+    },
+    () => _logRegisterExport(
+      format: format,
+      fileName: fileName,
+      rowCount: rowCount,
+      scope: scope,
+      rowIds: rowIds,
+      columns: columns,
+      paper: paper,
+      landscape: landscape,
+      action: action,
+    ),
+  );
+
+  bool _logRegisterExport({
+    required RegisterExportFormat format,
+    required String fileName,
+    required int rowCount,
+    required String scope,
+    required List<String> rowIds,
+    required List<String> columns,
+    PrintPaper? paper,
+    bool? landscape,
+    ExportAction? action,
+  }) {
+    final actor = currentUser;
+    if (actor == null || !actor.role.isAdminSide) return false;
+    _registerExports.add(
+      RegisterExportRecord(
+        id: 'REG-EXP-${_nextRegisterExportNumber.toString().padLeft(4, '0')}',
+        exportedAt: DateTime.now(),
+        exportedById: actor.id,
+        exportedByAlias: actor.alias,
+        format: format,
+        paper: paper,
+        landscape: landscape,
+        action: action,
+        fileName: fileName,
+        rowCount: rowCount,
+        scope: scope,
+        rowIds: List.unmodifiable(rowIds),
+        columns: List.unmodifiable(columns),
+      ),
+    );
+    _nextRegisterExportNumber++;
+    _notify();
+    return true;
+  }
+
+  /// Only metadata is retained. The signed-in actor, not the document subject,
+  /// determines whether an entry is chapter-wide or private.
+  bool logDocumentExport({
+    required ExportSource source,
+    required ExportAction action,
+    required String fileName,
+    ReportSnapshot? reportSnapshot,
+    PrintPaper? paper,
+    bool? landscape,
+  }) {
+    final actor = currentUser;
+    if (actor == null ||
+        source == ExportSource.register ||
+        (reportSnapshot != null &&
+            (!actor.role.isAdminSide ||
+                !const {
+                  ExportSource.stock,
+                  ExportSource.inventory,
+                  ExportSource.queue,
+                }.contains(source))) ||
+        (!actor.role.isAdminSide && !source.communityAllowed)) {
+      return false;
+    }
+    final staff = actor.role.isAdminSide;
+    final name =
+        source == ExportSource.attachment &&
+            !RegExp(
+              r'^tabang-request-attachment-\d{4}-\d{2}-\d{2}-\d{6}-\d{6}\.pdf$',
+            ).hasMatch(fileName)
+        ? 'Request attachment.pdf'
+        : fileName;
+    return _execute(
+      'logDocumentExport',
+      {
+        'userId': actor.id,
+        'source': source.name,
+        if (reportSnapshot != null) 'reportSnapshot': reportSnapshot.toJson(),
+        'action': action.name,
+        'paper': paper?.name,
+        'landscape': landscape,
+        'fileName': name,
+      },
+      () {
+        final now = DateTime.now();
+        final records = staff ? _registerExports : _personalExports;
+        records.add(
+          RegisterExportRecord(
+            id: staff
+                ? 'REG-EXP-${(_nextRegisterExportNumber++).toString().padLeft(4, '0')}'
+                : 'MY-${now.microsecondsSinceEpoch}-${records.length}',
+            exportedAt: now,
+            exportedById: actor.id,
+            exportedByAlias: actor.alias,
+            format: RegisterExportFormat.pdf,
+            fileName: name,
+            rowCount: 0,
+            scope: source.label,
+            source: source,
+            reportSnapshot: reportSnapshot,
+            action: action,
+            paper: paper,
+            landscape: landscape,
+          ),
+        );
+        _notify();
+        return true;
+      },
+    );
+  }
+
+  void setUserStatus(String userId, AccountStatus status, {String? reason}) =>
+      _execute('setUserStatus', {
+        'userId': userId,
+        'status': status,
+        'reason': reason,
+      }, () => _setUserStatus(userId, status, reason: reason));
+
+  void _setUserStatus(String userId, AccountStatus status, {String? reason}) {
     final user = userById(userId);
     if (user == null) return;
     updateUser(
@@ -756,7 +1523,10 @@ class TabangRepository {
     );
   }
 
-  void verifyUser(String userId) {
+  void verifyUser(String userId) =>
+      _execute('verifyUser', {'userId': userId}, () => _verifyUser(userId));
+
+  void _verifyUser(String userId) {
     final user = userById(userId);
     if (user == null) return;
     updateUser(
@@ -776,7 +1546,10 @@ class TabangRepository {
   /// accounts can be unverified; internal staff and admin accounts keep their
   /// access, and the blood-card flag is cleared with the status so the donor
   /// leaves the matching directory until the card is checked again.
-  bool unverifyUser(String userId) {
+  bool unverifyUser(String userId) =>
+      _execute('unverifyUser', {'userId': userId}, () => _unverifyUser(userId));
+
+  bool _unverifyUser(String userId) {
     final user = userById(userId);
     if (user == null || user.role.isAdminSide) return false;
     if (user.status != AccountStatus.verified || !user.bloodCardVerified) {
@@ -835,6 +1608,39 @@ class TabangRepository {
     double? weightKg,
     DateTime? preferredVisit,
     String? note,
+  }) => _execute(
+    'submitDonorApplication',
+    {
+      'userId': userId,
+      'hasExistingCard': hasExistingCard,
+      'cardNumber': cardNumber,
+      'bloodType': bloodType,
+      'birthDate': birthDate,
+      'weightKg': weightKg,
+      'preferredVisit': preferredVisit,
+      'note': note,
+    },
+    () => _submitDonorApplication(
+      userId: userId,
+      hasExistingCard: hasExistingCard,
+      cardNumber: cardNumber,
+      bloodType: bloodType,
+      birthDate: birthDate,
+      weightKg: weightKg,
+      preferredVisit: preferredVisit,
+      note: note,
+    ),
+  );
+
+  DonorApplication? _submitDonorApplication({
+    required String userId,
+    required bool hasExistingCard,
+    String? cardNumber,
+    BloodType? bloodType,
+    DateTime? birthDate,
+    double? weightKg,
+    DateTime? preferredVisit,
+    String? note,
   }) {
     final user = userById(userId);
     if (user == null) return null;
@@ -878,7 +1684,7 @@ class TabangRepository {
 
     _donorApplications.removeWhere((a) => a.userId == userId);
     final application = DonorApplication(
-      id: 'DNA-${(_donorApplications.length + 1).toString().padLeft(3, '0')}',
+      id: 'DNA-${operationId?.substring(20) ?? (_donorApplications.length + 1).toString().padLeft(3, '0')}',
       userId: userId,
       submittedAt: DateTime.now(),
       status: DonorApplicationStatus.pending,
@@ -922,6 +1728,27 @@ class TabangRepository {
   /// update in their chapter thread so they do not have to keep reopening
   /// Donor Hub to learn the outcome.
   void setDonorApplicationStatus(
+    String userId,
+    DonorApplicationStatus status, {
+    String? note,
+    List<String>? requestedDocuments,
+  }) => _execute(
+    'setDonorApplicationStatus',
+    {
+      'userId': userId,
+      'status': status,
+      'note': note,
+      'requestedDocuments': requestedDocuments,
+    },
+    () => _setDonorApplicationStatus(
+      userId,
+      status,
+      note: note,
+      requestedDocuments: requestedDocuments,
+    ),
+  );
+
+  void _setDonorApplicationStatus(
     String userId,
     DonorApplicationStatus status, {
     String? note,
@@ -973,7 +1800,13 @@ class TabangRepository {
 
   /// Donors only. A community user must become a donor first, so the drive
   /// list can never promise a donation the chapter cannot screen.
-  bool toggleDriveInterest(String driveId, String userId) {
+  bool toggleDriveInterest(String driveId, String userId) => _execute(
+    'toggleDriveInterest',
+    {'driveId': driveId, 'userId': userId},
+    () => _toggleDriveInterest(driveId, userId),
+  );
+
+  bool _toggleDriveInterest(String driveId, String userId) {
     final user = userById(userId);
     if (user == null ||
         user.role != UserRole.donor ||
@@ -989,6 +1822,107 @@ class TabangRepository {
 
   int driveInterestCount(String driveId) =>
       _driveInterests.where((key) => key.startsWith('$driveId|')).length;
+
+  // ------------------------------------------------------ facility approvals
+
+  /// Additional pins only; the three permanent facilities remain built in.
+  List<FacilityRequest> get approvedFacilities =>
+      List.unmodifiable(_approvedFacilities);
+
+  List<FacilityRequest> get pendingFacilities =>
+      currentUser?.role.isAdminSide == false
+      ? const []
+      : List.unmodifiable(_pendingFacilities);
+
+  bool _canActOnFacility(String actorId, {bool review = false}) {
+    if (currentUser != null && currentUser!.id != actorId) return false;
+    final actor = userById(actorId);
+    return actor != null &&
+        !isChapterAccount(actorId) &&
+        actor.status != AccountStatus.suspended &&
+        (review ? actor.role == UserRole.admin : actor.role.isAdminSide);
+  }
+
+  bool requestFacility({
+    required String actorId,
+    required String name,
+    required String note,
+    required String kind,
+    required double lat,
+    required double lng,
+  }) => _execute(
+    'requestFacility',
+    {
+      'actorId': actorId,
+      'name': name,
+      'note': note,
+      'kind': kind,
+      'lat': lat,
+      'lng': lng,
+    },
+    () {
+      if (!_canActOnFacility(actorId) ||
+          (kind != 'hospital' && kind != 'clinic')) {
+        return false;
+      }
+      final title = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final description = note.trim();
+      if (title.length < 2 ||
+          title.length > DigosFacilities.maxNameLength ||
+          description.length > DigosFacilities.maxNoteLength ||
+          !RegExp(r'\p{L}', unicode: true).hasMatch(title) ||
+          DigosFacilities._contact.hasMatch('$title $description') ||
+          !DigosFacilities.isInDigos(lat, lng)) {
+        return false;
+      }
+      // Match the optimistic client id when the server replays the command.
+      final id = 'FAC-${(operationId ?? _newOperationId()).substring(20)}';
+      final key = DigosFacilities._nameKey(title);
+      if (DigosFacilities.names.any(
+            (n) => DigosFacilities._nameKey(n) == key,
+          ) ||
+          _pendingFacilities
+              .followedBy(_approvedFacilities)
+              .any(
+                (pin) =>
+                    pin.id == id || DigosFacilities._nameKey(pin.name) == key,
+              )) {
+        return false;
+      }
+      _pendingFacilities.add(
+        FacilityRequest(
+          id: id,
+          name: title,
+          note: description,
+          kind: kind,
+          lat: lat,
+          lng: lng,
+        ),
+      );
+      _notify();
+      return true;
+    },
+  );
+
+  /// Only a pending pin can be decided. Rejection discards the proposal;
+  /// a resubmission gets a new id so stale decisions cannot publish it.
+  bool reviewFacility(
+    String id, {
+    required String actorId,
+    required bool approve,
+  }) => _execute(
+    'reviewFacility',
+    {'id': id, 'actorId': actorId, 'approve': approve},
+    () {
+      if (!_canActOnFacility(actorId, review: true)) return false;
+      final index = _pendingFacilities.indexWhere((pin) => pin.id == id);
+      if (index < 0) return false;
+      final pin = _pendingFacilities.removeAt(index);
+      if (approve) _approvedFacilities.add(pin);
+      _notify();
+      return true;
+    },
+  );
 
   // -------------------------------------------------------- drive approvals
 
@@ -1011,6 +1945,45 @@ class TabangRepository {
     double? lat,
     double? lng,
     String? note,
+  }) => _execute(
+    'proposeBloodDrive',
+    {
+      'actorId': actorId,
+      'title': title,
+      'venue': venue,
+      'barangay': barangay,
+      'startsAt': startsAt,
+      'endsAt': endsAt,
+      'expectedDonors': expectedDonors,
+      'lat': lat,
+      'lng': lng,
+      'note': note,
+    },
+    () => _proposeBloodDrive(
+      actorId: actorId,
+      title: title,
+      venue: venue,
+      barangay: barangay,
+      startsAt: startsAt,
+      endsAt: endsAt,
+      expectedDonors: expectedDonors,
+      lat: lat,
+      lng: lng,
+      note: note,
+    ),
+  );
+
+  BloodDrive? _proposeBloodDrive({
+    required String actorId,
+    required String title,
+    required String venue,
+    required String barangay,
+    required DateTime startsAt,
+    required DateTime endsAt,
+    required int expectedDonors,
+    double? lat,
+    double? lng,
+    String? note,
   }) {
     final actor = userById(actorId);
     if (actor == null || !actor.role.isAdminSide) return null;
@@ -1022,7 +1995,7 @@ class TabangRepository {
       return null;
     }
     final drive = BloodDrive(
-      id: 'DRV-${_nextDriveNumber.toString().padLeft(3, '0')}',
+      id: 'DRV-${operationId?.substring(20) ?? _nextDriveNumber.toString().padLeft(3, '0')}',
       title: title.trim(),
       venue: venue.trim(),
       barangay: barangay,
@@ -1046,7 +2019,13 @@ class TabangRepository {
 
   /// Withdraws a proposal, and is also the Undo for [proposeBloodDrive].
   /// Refused once an admin has decided, so nothing approved can vanish.
-  bool withdrawDriveProposal(String driveId, {required String actorId}) {
+  bool withdrawDriveProposal(String driveId, {required String actorId}) =>
+      _execute('withdrawDriveProposal', {
+        'driveId': driveId,
+        'actorId': actorId,
+      }, () => _withdrawDriveProposal(driveId, actorId: actorId));
+
+  bool _withdrawDriveProposal(String driveId, {required String actorId}) {
     final actor = userById(actorId);
     final index = _drives.indexWhere((d) => d.id == driveId);
     if (actor == null || index == -1) return false;
@@ -1059,7 +2038,13 @@ class TabangRepository {
   }
 
   /// Admin approves a proposed drive; it becomes visible to donors.
-  bool approveDrive(String driveId, {required String actorId}) {
+  bool approveDrive(String driveId, {required String actorId}) => _execute(
+    'approveDrive',
+    {'driveId': driveId, 'actorId': actorId},
+    () => _approveDrive(driveId, actorId: actorId),
+  );
+
+  bool _approveDrive(String driveId, {required String actorId}) {
     return _setDriveApproval(
       driveId,
       actorId: actorId,
@@ -1070,7 +2055,13 @@ class TabangRepository {
   }
 
   /// Undo of [approveDrive]: the drive returns to the pending queue.
-  bool undoDriveApproval(String driveId, {required String actorId}) {
+  bool undoDriveApproval(String driveId, {required String actorId}) => _execute(
+    'undoDriveApproval',
+    {'driveId': driveId, 'actorId': actorId},
+    () => _undoDriveApproval(driveId, actorId: actorId),
+  );
+
+  bool _undoDriveApproval(String driveId, {required String actorId}) {
     return _setDriveApproval(
       driveId,
       actorId: actorId,
@@ -1082,6 +2073,16 @@ class TabangRepository {
 
   /// Admin rejects a proposal, with a reason the proposer can read.
   bool rejectDriveProposal(
+    String driveId, {
+    required String actorId,
+    String? reason,
+  }) => _execute('rejectDriveProposal', {
+    'driveId': driveId,
+    'actorId': actorId,
+    'reason': reason,
+  }, () => _rejectDriveProposal(driveId, actorId: actorId, reason: reason));
+
+  bool _rejectDriveProposal(
     String driveId, {
     required String actorId,
     String? reason,
@@ -1097,7 +2098,13 @@ class TabangRepository {
   }
 
   /// Undo of [rejectDriveProposal].
-  bool undoDriveRejection(String driveId, {required String actorId}) {
+  bool undoDriveRejection(String driveId, {required String actorId}) =>
+      _execute('undoDriveRejection', {
+        'driveId': driveId,
+        'actorId': actorId,
+      }, () => _undoDriveRejection(driveId, actorId: actorId));
+
+  bool _undoDriveRejection(String driveId, {required String actorId}) {
     return _setDriveApproval(
       driveId,
       actorId: actorId,
@@ -1113,6 +2120,16 @@ class TabangRepository {
     String driveId, {
     required String actorId,
     String? reason,
+  }) => _execute('cancelBloodDrive', {
+    'driveId': driveId,
+    'actorId': actorId,
+    'reason': reason,
+  }, () => _cancelBloodDrive(driveId, actorId: actorId, reason: reason));
+
+  bool _cancelBloodDrive(
+    String driveId, {
+    required String actorId,
+    String? reason,
   }) {
     return _setDriveApproval(
       driveId,
@@ -1125,7 +2142,13 @@ class TabangRepository {
   }
 
   /// Undo of [cancelBloodDrive]: the drive is scheduled again.
-  bool undoDriveCancellation(String driveId, {required String actorId}) {
+  bool undoDriveCancellation(String driveId, {required String actorId}) =>
+      _execute('undoDriveCancellation', {
+        'driveId': driveId,
+        'actorId': actorId,
+      }, () => _undoDriveCancellation(driveId, actorId: actorId));
+
+  bool _undoDriveCancellation(String driveId, {required String actorId}) {
     return _setDriveApproval(
       driveId,
       actorId: actorId,
@@ -1195,7 +2218,11 @@ class TabangRepository {
   }
 
   /// Marks the sign-in reminder as read for [userId].
-  void acknowledgeWarnings(String userId) {
+  void acknowledgeWarnings(String userId) => _execute('acknowledgeWarnings', {
+    'userId': userId,
+  }, () => _acknowledgeWarnings(userId));
+
+  void _acknowledgeWarnings(String userId) {
     var changed = false;
     for (var i = 0; i < _warnings.length; i++) {
       final warning = _warnings[i];
@@ -1212,7 +2239,13 @@ class TabangRepository {
   /// suspended the action is refused, and reinstating an account clears its
   /// warning count back to zero. Every warning stores the specific message
   /// staff entered so the account holder can read it in Profile.
-  bool warnUser(String userId, {String? reason, String? actorId}) {
+  bool warnUser(String userId, {String? reason, String? actorId}) => _execute(
+    'warnUser',
+    {'userId': userId, 'reason': reason, 'actorId': actorId},
+    () => _warnUser(userId, reason: reason, actorId: actorId),
+  );
+
+  bool _warnUser(String userId, {String? reason, String? actorId}) {
     final user = userById(userId);
     if (user == null) return false;
     if (user.status == AccountStatus.suspended) return false;
@@ -1227,7 +2260,7 @@ class TabangRepository {
     _warnings.insert(
       0,
       AccountWarning(
-        id: 'WRN-${(_warnings.length + 1).toString().padLeft(3, '0')}',
+        id: 'WRN-${operationId?.substring(20) ?? (_warnings.length + 1).toString().padLeft(3, '0')}',
         userId: userId,
         level: next,
         message: message,
@@ -1262,7 +2295,14 @@ class TabangRepository {
   /// the ladder itself returns to Warned — or straight to Verified once no
   /// active warnings remain. Removing a warning never touches a suspension a
   /// member of staff set for another reason.
-  bool revokeWarning(String userId, {String? warningId, String? actorId}) {
+  bool revokeWarning(String userId, {String? warningId, String? actorId}) =>
+      _execute('revokeWarning', {
+        'userId': userId,
+        'warningId': warningId,
+        'actorId': actorId,
+      }, () => _revokeWarning(userId, warningId: warningId, actorId: actorId));
+
+  bool _revokeWarning(String userId, {String? warningId, String? actorId}) {
     final user = userById(userId);
     if (user == null) return false;
     final history = warningsFor(userId);
@@ -1349,8 +2389,64 @@ class TabangRepository {
   /// it. Returns null when the submission is incomplete — a checklist tick
   /// without a file is not enough.
   BloodRequest? addRequest({
+    String? editId,
     required String requesterId,
     required String patientAlias,
+    String? patientName,
+    required BloodType bloodType,
+    required BloodComponent component,
+    required int unitsNeeded,
+    required String hospital,
+    required String barangay,
+    required RequestUrgency urgency,
+    RequestSource source = RequestSource.donorNetwork,
+    String? note,
+    List<RequestDocument> documents = const [],
+    DateTime? scheduledFor,
+    bool postToDonorNetwork = true,
+  }) => _execute(
+    'addRequest',
+    {
+      'editId': editId,
+      'requesterId': requesterId,
+      'patientAlias': patientAlias,
+      'patientName': patientName,
+      'bloodType': bloodType,
+      'component': component,
+      'unitsNeeded': unitsNeeded,
+      'hospital': hospital,
+      'barangay': barangay,
+      'urgency': urgency,
+      'source': source,
+      'note': note,
+      'documents': documents,
+      'scheduledFor': scheduledFor,
+      'postToDonorNetwork': postToDonorNetwork,
+    },
+    () => _addRequest(
+      editId: editId,
+      requesterId: requesterId,
+      patientAlias: patientAlias,
+      patientName: patientName,
+      bloodType: bloodType,
+      component: component,
+      unitsNeeded: unitsNeeded,
+      hospital: hospital,
+      barangay: barangay,
+      urgency: urgency,
+      source: source,
+      note: note,
+      documents: documents,
+      scheduledFor: scheduledFor,
+      postToDonorNetwork: postToDonorNetwork,
+    ),
+  );
+
+  BloodRequest? _addRequest({
+    String? editId,
+    required String requesterId,
+    required String patientAlias,
+    String? patientName,
     required BloodType bloodType,
     required BloodComponent component,
     required int unitsNeeded,
@@ -1376,18 +2472,43 @@ class TabangRepository {
     if (scheduledFor == null || !isWithinBloodBankSchedule(scheduledFor)) {
       return null;
     }
+    // The patient name is optional (older requests only carry the token), but
+    // when given it must fit the shared limit so the staff card never has to
+    // truncate it away.
+    if (BloodRequest.isPatientNameTooLong(patientName)) return null;
+    final cleanPatientName = BloodRequest.normalizePatientName(patientName);
 
+    // A pending request may be corrected in place by its creator. Staff
+    // verification closes editing so a review can never be bypassed.
+    final originalIndex = _requests.indexWhere((r) => r.id == editId);
+    if (editId != null &&
+        (originalIndex < 0 ||
+            _requests[originalIndex].requesterId != requesterId ||
+            !_requests[originalIndex].isAwaitingReview)) {
+      return null;
+    }
+    // The staff-visible name never reaches a community client. An owner's
+    // edit carries a blank name (or none at all) unless they typed a new one;
+    // preserve the stored name instead of erasing it with that blank form.
+    final storedPatientName = originalIndex < 0
+        ? null
+        : _requests[originalIndex].patientName;
     final request = BloodRequest(
-      id: 'REQ-${(_requests.length + 1).toString().padLeft(3, '0')}',
+      id:
+          editId ??
+          'REQ-${operationId?.substring(20) ?? (_requests.length + 1).toString().padLeft(3, '0')}',
       requesterId: requesterId,
       patientAlias: patientAlias,
+      patientName: cleanPatientName ?? storedPatientName,
       bloodType: bloodType,
       component: component,
       unitsNeeded: unitsNeeded,
       hospital: hospital,
       barangay: barangay,
       urgency: urgency,
-      createdAt: DateTime.now(),
+      createdAt: editId == null
+          ? DateTime.now()
+          : _requests[originalIndex].createdAt,
       status: RequestStatus.pendingReview,
       source: postToDonorNetwork ? source : RequestSource.bloodBank,
       note: note,
@@ -1395,13 +2516,19 @@ class TabangRepository {
       scheduledFor: scheduledFor,
       postToDonorNetwork: postToDonorNetwork,
     );
-    _requests.insert(0, request);
+    if (editId == null) {
+      _requests.insert(0, request);
+    } else {
+      _requests[originalIndex] = request;
+    }
     _logActivity(
       kind: ActivityKind.requestSubmitted,
       actorId: requesterId,
       subjectId: requesterId,
       summary:
-          'Submitted request ${request.id} for ${request.patientAlias} '
+          // Activity is readable by the requester too, so it uses the public
+          // token only. Staff cards read the patient name from the request.
+          '${editId == null ? 'Submitted' : 'Updated'} request ${request.id} for ${request.patientAlias} '
           '(${request.component.label.toLowerCase()})',
     );
     markActive(requesterId);
@@ -1412,6 +2539,16 @@ class TabangRepository {
   /// Staff verify a submitted request. Blood-bank requests may assign usable
   /// units, which are held for the requester at verification time.
   bool verifyRequest(
+    String requestId, {
+    required String actorId,
+    List<String> unitIds = const [],
+  }) => _execute('verifyRequest', {
+    'requestId': requestId,
+    'actorId': actorId,
+    'unitIds': unitIds,
+  }, () => _verifyRequest(requestId, actorId: actorId, unitIds: unitIds));
+
+  bool _verifyRequest(
     String requestId, {
     required String actorId,
     List<String> unitIds = const [],
@@ -1469,6 +2606,16 @@ class TabangRepository {
     String requestId, {
     required String actorId,
     required String reason,
+  }) => _execute('rejectRequest', {
+    'requestId': requestId,
+    'actorId': actorId,
+    'reason': reason,
+  }, () => _rejectRequest(requestId, actorId: actorId, reason: reason));
+
+  bool _rejectRequest(
+    String requestId, {
+    required String actorId,
+    required String reason,
   }) {
     final actor = userById(actorId);
     final index = _requests.indexWhere((r) => r.id == requestId);
@@ -1511,7 +2658,13 @@ class TabangRepository {
   ///
   /// Refused unless the request is still rejected, so an undo can never unwind a
   /// rejection the requester has already acted on.
-  bool undoRejectRequest(String requestId, {required String actorId}) {
+  bool undoRejectRequest(String requestId, {required String actorId}) =>
+      _execute('undoRejectRequest', {
+        'requestId': requestId,
+        'actorId': actorId,
+      }, () => _undoRejectRequest(requestId, actorId: actorId));
+
+  bool _undoRejectRequest(String requestId, {required String actorId}) {
     final actor = userById(actorId);
     final index = _requests.indexWhere((r) => r.id == requestId);
     if (actor == null || index == -1) return false;
@@ -1537,7 +2690,13 @@ class TabangRepository {
   ///
   /// Refused once fulfilment has started, so an undo cannot unwind a real
   /// donation.
-  bool revertRequestVerification(String requestId, {required String actorId}) {
+  bool revertRequestVerification(String requestId, {required String actorId}) =>
+      _execute('revertRequestVerification', {
+        'requestId': requestId,
+        'actorId': actorId,
+      }, () => _revertRequestVerification(requestId, actorId: actorId));
+
+  bool _revertRequestVerification(String requestId, {required String actorId}) {
     final actor = userById(actorId);
     final index = _requests.indexWhere((r) => r.id == requestId);
     if (actor == null || index == -1) return false;
@@ -1576,6 +2735,20 @@ class TabangRepository {
     required String requestId,
     required String donorId,
     String? message,
+  }) => _execute(
+    'respondToRequest',
+    {'requestId': requestId, 'donorId': donorId, 'message': message},
+    () => _respondToRequest(
+      requestId: requestId,
+      donorId: donorId,
+      message: message,
+    ),
+  );
+
+  RequestResponse? _respondToRequest({
+    required String requestId,
+    required String donorId,
+    String? message,
   }) {
     final request = _firstOrNull(_requests, (r) => r.id == requestId);
     final donor = userById(donorId);
@@ -1599,7 +2772,7 @@ class TabangRepository {
 
     final trimmedMessage = message?.trim();
     final response = RequestResponse(
-      id: 'RES-${(_responses.length + 1).toString().padLeft(3, '0')}',
+      id: 'RES-${operationId?.substring(20) ?? (_responses.length + 1).toString().padLeft(3, '0')}',
       requestId: requestId,
       donorId: donorId,
       donorAlias: donor.mapHandle,
@@ -1662,6 +2835,14 @@ class TabangRepository {
   ChatThread? selectResponse({
     required String responseId,
     required String selectedById,
+  }) => _execute('selectResponse', {
+    'responseId': responseId,
+    'selectedById': selectedById,
+  }, () => _selectResponse(responseId: responseId, selectedById: selectedById));
+
+  ChatThread? _selectResponse({
+    required String responseId,
+    required String selectedById,
   }) {
     final response = _firstOrNull(_responses, (r) => r.id == responseId);
     if (response == null) return null;
@@ -1709,7 +2890,7 @@ class TabangRepository {
     ChatThread? thread = threadBetween(requester.id, donor.id);
     if (thread == null) {
       thread = ChatThread(
-        id: 'ROOM-${(_threads.length + 101).toString().padLeft(3, '0')}',
+        id: 'ROOM-${operationId?.substring(20) ?? (_threads.length + 101).toString().padLeft(3, '0')}',
         participantAId: requester.id,
         participantAAlias: requester.alias,
         participantBId: donor.id,
@@ -1758,7 +2939,13 @@ class TabangRepository {
 
   /// Staff mark a request fulfilled after the donation is recorded. This is the
   /// only path that increments `unitsFulfilled`.
-  bool markRequestFulfilled(String requestId, {required String actorId}) {
+  bool markRequestFulfilled(String requestId, {required String actorId}) =>
+      _execute('markRequestFulfilled', {
+        'requestId': requestId,
+        'actorId': actorId,
+      }, () => _markRequestFulfilled(requestId, actorId: actorId));
+
+  bool _markRequestFulfilled(String requestId, {required String actorId}) {
     final request = _firstOrNull(_requests, (r) => r.id == requestId);
     final actor = userById(actorId);
     if (request == null || actor == null) return false;
@@ -1790,7 +2977,13 @@ class TabangRepository {
   /// staff need a way back. This returns a donor-network request to Matched or
   /// a blood-bank request to Open — the states it could be fulfilled from — and
   /// zeroes the fulfilled units without touching the donor responses.
-  bool reopenFulfilledRequest(String requestId, {required String actorId}) {
+  bool reopenFulfilledRequest(String requestId, {required String actorId}) =>
+      _execute('reopenFulfilledRequest', {
+        'requestId': requestId,
+        'actorId': actorId,
+      }, () => _reopenFulfilledRequest(requestId, actorId: actorId));
+
+  bool _reopenFulfilledRequest(String requestId, {required String actorId}) {
     final request = _firstOrNull(_requests, (r) => r.id == requestId);
     final actor = userById(actorId);
     if (request == null || actor == null) return false;
@@ -1813,7 +3006,13 @@ class TabangRepository {
     return true;
   }
 
-  bool cancelRequest(String requestId, {required String actorId}) {
+  bool cancelRequest(String requestId, {required String actorId}) => _execute(
+    'cancelRequest',
+    {'requestId': requestId, 'actorId': actorId},
+    () => _cancelRequest(requestId, actorId: actorId),
+  );
+
+  bool _cancelRequest(String requestId, {required String actorId}) {
     final request = _firstOrNull(_requests, (r) => r.id == requestId);
     final actor = userById(actorId);
     if (request == null || actor == null) return false;
@@ -1827,12 +3026,30 @@ class TabangRepository {
       return false;
     }
     final index = _requests.indexWhere((r) => r.id == requestId);
-    _requests[index] = request.copyWith(status: RequestStatus.cancelled);
+    for (final barcode in request.assignedUnitIds) {
+      cancelReservation(barcode: barcode, userId: request.requesterId);
+    }
+    for (var i = 0; i < _responses.length; i++) {
+      if (_responses[i].requestId == request.id) {
+        _responses[i] = _responses[i].copyWith(status: ResponseStatus.declined);
+      }
+    }
+    _requests[index] = request.copyWith(
+      status: RequestStatus.cancelled,
+      assignedUnitIds: const [],
+    );
     _notify();
     return true;
   }
 
-  void setUnitStatus(String barcode, UnitStatus status, {String? actorId}) {
+  void setUnitStatus(String barcode, UnitStatus status, {String? actorId}) =>
+      _execute('setUnitStatus', {
+        'barcode': barcode,
+        'status': status,
+        'actorId': actorId,
+      }, () => _setUnitStatus(barcode, status, actorId: actorId));
+
+  void _setUnitStatus(String barcode, UnitStatus status, {String? actorId}) {
     // When a caller identifies itself, the inventory capability is enforced.
     // Legacy call sites without an actor keep working for seeded data and
     // tests; every screen passes the acting staff/admin id.
@@ -1866,6 +3083,16 @@ class TabangRepository {
     required String barcode,
     required String userId,
     String? note,
+  }) => _execute('reserveUnit', {
+    'barcode': barcode,
+    'userId': userId,
+    'note': note,
+  }, () => _reserveUnit(barcode: barcode, userId: userId, note: note));
+
+  bool _reserveUnit({
+    required String barcode,
+    required String userId,
+    String? note,
   }) {
     final index = _units.indexWhere((u) => u.barcode == barcode);
     if (index == -1) return false;
@@ -1887,7 +3114,13 @@ class TabangRepository {
     return true;
   }
 
-  bool cancelReservation({required String barcode, required String userId}) {
+  bool cancelReservation({required String barcode, required String userId}) =>
+      _execute('cancelReservation', {
+        'barcode': barcode,
+        'userId': userId,
+      }, () => _cancelReservation(barcode: barcode, userId: userId));
+
+  bool _cancelReservation({required String barcode, required String userId}) {
     final index = _units.indexWhere((u) => u.barcode == barcode);
     if (index == -1) return false;
     final unit = _units[index];
@@ -1906,7 +3139,13 @@ class TabangRepository {
   }
 
   /// Staff release or dispatch a held bag after screening.
-  bool releaseUnit(String barcode, {required String actorId}) {
+  bool releaseUnit(String barcode, {required String actorId}) => _execute(
+    'releaseUnit',
+    {'barcode': barcode, 'actorId': actorId},
+    () => _releaseUnit(barcode, actorId: actorId),
+  );
+
+  bool _releaseUnit(String barcode, {required String actorId}) {
     final actor = userById(actorId);
     if (actor == null || !actor.role.isAdminSide) return false;
     if (cancelReservation(barcode: barcode, userId: actorId)) return true;
@@ -1919,7 +3158,13 @@ class TabangRepository {
   ///
   /// The removal is recorded in [removedUnits] so the shelf change is visible
   /// and can be undone with [restoreRemovedUnit].
-  bool removeBloodUnit(String barcode, {required String actorId}) {
+  bool removeBloodUnit(String barcode, {required String actorId}) => _execute(
+    'removeBloodUnit',
+    {'barcode': barcode, 'actorId': actorId},
+    () => _removeBloodUnit(barcode, actorId: actorId),
+  );
+
+  bool _removeBloodUnit(String barcode, {required String actorId}) {
     final actor = userById(actorId);
     if (actor == null || !actor.role.isAdminSide) return false;
     final index = _units.indexWhere((unit) => unit.barcode == barcode);
@@ -1953,6 +3198,17 @@ class TabangRepository {
   /// the caller can pass [newBarcode]. The restored record keeps its history
   /// entry so the audit trail still shows the removal and the restore.
   bool restoreRemovedUnit(
+    String barcode, {
+    required String actorId,
+    String? newBarcode,
+  }) => _execute(
+    'restoreRemovedUnit',
+    {'barcode': barcode, 'actorId': actorId, 'newBarcode': newBarcode},
+    () =>
+        _restoreRemovedUnit(barcode, actorId: actorId, newBarcode: newBarcode),
+  );
+
+  bool _restoreRemovedUnit(
     String barcode, {
     required String actorId,
     String? newBarcode,
@@ -2014,6 +3270,33 @@ class TabangRepository {
     required String storageBay,
     DateTime? collectedOn,
     String? barcode,
+  }) => _execute(
+    'addBloodUnit',
+    {
+      'actorId': actorId,
+      'bloodType': bloodType,
+      'component': component,
+      'storageBay': storageBay,
+      'collectedOn': collectedOn,
+      'barcode': barcode,
+    },
+    () => _addBloodUnit(
+      actorId: actorId,
+      bloodType: bloodType,
+      component: component,
+      storageBay: storageBay,
+      collectedOn: collectedOn,
+      barcode: barcode,
+    ),
+  );
+
+  BloodUnit? _addBloodUnit({
+    required String actorId,
+    required BloodType bloodType,
+    required BloodComponent component,
+    required String storageBay,
+    DateTime? collectedOn,
+    String? barcode,
   }) {
     final actor = userById(actorId);
     if (actor == null || !actor.role.canManageInventory) return null;
@@ -2054,6 +3337,24 @@ class TabangRepository {
     required String initiatorId,
     required String otherId,
     String? firstMessage,
+  }) => _execute(
+    'startConversation',
+    {
+      'initiatorId': initiatorId,
+      'otherId': otherId,
+      'firstMessage': firstMessage,
+    },
+    () => _startConversation(
+      initiatorId: initiatorId,
+      otherId: otherId,
+      firstMessage: firstMessage,
+    ),
+  );
+
+  ChatThread? _startConversation({
+    required String initiatorId,
+    required String otherId,
+    String? firstMessage,
   }) {
     if (initiatorId == otherId) return null;
     final initiator = userById(initiatorId);
@@ -2064,7 +3365,7 @@ class TabangRepository {
     var thread = threadBetween(initiatorId, otherId);
     if (thread == null) {
       thread = ChatThread(
-        id: 'ROOM-${(_threads.length + 101).toString().padLeft(3, '0')}',
+        id: 'ROOM-${operationId?.substring(20) ?? (_threads.length + 101).toString().padLeft(3, '0')}',
         participantAId: initiatorId,
         participantAAlias: initiator.alias,
         participantBId: otherId,
@@ -2175,7 +3476,13 @@ class TabangRepository {
   /// Opens (or reuses) the official chapter thread for [userId]. Used when a
   /// donor registers and whenever chapter staff need to reach a community user
   /// outside a person-to-person coordination thread.
-  ChatThread? ensureChapterThread(String userId, {String? welcome}) {
+  ChatThread? ensureChapterThread(String userId, {String? welcome}) => _execute(
+    'ensureChapterThread',
+    {'userId': userId, 'welcome': welcome},
+    () => _ensureChapterThread(userId, welcome: welcome),
+  );
+
+  ChatThread? _ensureChapterThread(String userId, {String? welcome}) {
     if (userId == chapterAccountId) return null;
     return startConversation(
       initiatorId: chapterAccountId,
@@ -2186,7 +3493,13 @@ class TabangRepository {
 
   /// Posts an official chapter update into the user's chapter thread, creating
   /// the thread when it does not exist yet.
-  void postChapterNotice(String userId, String text) {
+  void postChapterNotice(String userId, String text) => _execute(
+    'postChapterNotice',
+    {'userId': userId, 'text': text},
+    () => _postChapterNotice(userId, text),
+  );
+
+  void _postChapterNotice(String userId, String text) {
     final thread = ensureChapterThread(userId);
     if (thread == null) return;
     sendMessage(thread.id, chapterAccountId, text, asChapter: true);
@@ -2198,6 +3511,20 @@ class TabangRepository {
   /// and adds an acknowledgement from the chapter so the report visibly lands
   /// in a real conversation.
   ChatThread? sendStaffFeedback({
+    required String userId,
+    required String category,
+    required String message,
+  }) => _execute(
+    'sendStaffFeedback',
+    {'userId': userId, 'category': category, 'message': message},
+    () => _sendStaffFeedback(
+      userId: userId,
+      category: category,
+      message: message,
+    ),
+  );
+
+  ChatThread? _sendStaffFeedback({
     required String userId,
     required String category,
     required String message,
@@ -2241,6 +3568,18 @@ class TabangRepository {
   /// without exposing their personal alias. It is ignored in group rooms and
   /// in the chapter thread itself (which is always the chapter).
   void sendMessage(
+    String threadId,
+    String senderId,
+    String text, {
+    bool asChapter = false,
+  }) => _execute('sendMessage', {
+    'threadId': threadId,
+    'senderId': senderId,
+    'text': text,
+    'asChapter': asChapter,
+  }, () => _sendMessage(threadId, senderId, text, asChapter: asChapter));
+
+  void _sendMessage(
     String threadId,
     String senderId,
     String text, {
@@ -2301,7 +3640,13 @@ class TabangRepository {
   /// Mark one conversation as read for [userId]. Called when the person opens
   /// the thread, so the navigation badge clears as soon as there is nothing
   /// new to see.
-  bool markThreadRead(String threadId, String userId) {
+  bool markThreadRead(String threadId, String userId) => _execute(
+    'markThreadRead',
+    {'threadId': threadId, 'userId': userId},
+    () => _markThreadRead(threadId, userId),
+  );
+
+  bool _markThreadRead(String threadId, String userId) {
     final index = _threads.indexWhere((t) => t.id == threadId);
     if (index == -1) return false;
     final thread = _threads[index];
@@ -2384,6 +3729,131 @@ class TabangRepository {
   /// fresh login should show what happened since it last looked.
   final Map<String, Map<String, int>> _tabSeen = {};
 
+  /// Tab keys whose first-visit tutorial popup has already been shown, per
+  /// user. Persisted with the study snapshot so each account sees a tab's
+  /// tour once rather than on every sign-in.
+  final Map<String, Set<String>> _tabToursSeen = {};
+
+  /// Per-user notification state derived from [NotificationReadStore].
+  ///
+  /// Notifications themselves are derived live from study records, so only the
+  /// reader's choices need persisting: which ids were seen, which were
+  /// explicitly marked unread again, and which were pinned in the tray.
+  /// Storing them in the repository snapshot keeps them backend-tracked and
+  /// lets the server project each reader's own entry in `viewFor`.
+  final Map<String, Set<String>> _notificationRead = {};
+  final Map<String, Set<String>> _notificationUnread = {};
+  final Map<String, Set<String>> _notificationPinned = {};
+
+  Set<String> notificationReadFor(String userId) =>
+      Set.unmodifiable(_notificationRead[userId] ?? const <String>{});
+  Set<String> notificationUnreadFor(String userId) =>
+      Set.unmodifiable(_notificationUnread[userId] ?? const <String>{});
+  Set<String> notificationPinnedFor(String userId) =>
+      Set.unmodifiable(_notificationPinned[userId] ?? const <String>{});
+
+  /// Replaces one user's notification read/unread/pinned sets. Dispatched as
+  /// a backend action when connected so the change is tracked server-side.
+  void setNotificationState(
+    String userId, {
+    required Iterable<String> read,
+    required Iterable<String> unread,
+    required Iterable<String> pinned,
+  }) => _execute(
+    'setNotificationState',
+    {
+      'userId': userId,
+      'read': read.toSet().toList(),
+      'unread': unread.toSet().toList(),
+      'pinned': pinned.toSet().toList(),
+    },
+    () => _setNotificationState(
+      userId,
+      read: read,
+      unread: unread,
+      pinned: pinned,
+    ),
+  );
+
+  void _setNotificationState(
+    String userId, {
+    required Iterable<String> read,
+    required Iterable<String> unread,
+    required Iterable<String> pinned,
+  }) {
+    bool same(Set<String>? current, Set<String> next) =>
+        (current ?? const <String>{}).length == next.length &&
+        (current ?? const <String>{}).containsAll(next);
+    final nextRead = read.toSet();
+    final nextUnread = unread.toSet();
+    final nextPinned = pinned.toSet();
+    if (same(_notificationRead[userId], nextRead) &&
+        same(_notificationUnread[userId], nextUnread) &&
+        same(_notificationPinned[userId], nextPinned)) {
+      return;
+    }
+    void write(Map<String, Set<String>> target, Set<String> value) {
+      if (value.isEmpty) {
+        target.remove(userId);
+      } else {
+        target[userId] = value;
+      }
+    }
+
+    write(_notificationRead, nextRead);
+    write(_notificationUnread, nextUnread);
+    write(_notificationPinned, nextPinned);
+    _notify();
+  }
+
+  void clearNotificationStateForTesting() {
+    if (_notificationRead.isEmpty &&
+        _notificationUnread.isEmpty &&
+        _notificationPinned.isEmpty) {
+      return;
+    }
+    _notificationRead.clear();
+    _notificationUnread.clear();
+    _notificationPinned.clear();
+    _notify();
+  }
+
+  /// Whether [userId] has already dismissed the tutorial for [key].
+  bool hasSeenTabTour(String userId, String key) =>
+      _tabToursSeen[userId]?.contains(key) ?? false;
+
+  /// Remembers that [userId] has seen the tutorial for [key].
+  void markTabTourSeen(String userId, String key) => _execute(
+    'markTabTourSeen',
+    {'userId': userId, 'key': key},
+    () => _markTabTourSeen(userId, key),
+  );
+
+  void _markTabTourSeen(String userId, String key) {
+    if (_tabToursSeen.putIfAbsent(userId, () => <String>{}).add(key)) {
+      _notify();
+    }
+  }
+
+  /// Turns the first-visit tab tutorials back on for [userId]: every `tab:`
+  /// flag is cleared so each tab shows its pointing tip again the next time it
+  /// is opened. The `welcome` flag is kept on purpose — replaying the welcome
+  /// guide from About & Help must not make it pop up again on the next
+  /// sign-in.
+  void resetTabTours(String userId) => _execute('resetTabTours', {
+    'userId': userId,
+  }, () => _resetTabTours(userId));
+
+  void _resetTabTours(String userId) {
+    final seen = _tabToursSeen[userId];
+    if (seen == null) return;
+    final removed = seen.where((key) => key.startsWith('tab:')).toList();
+    if (removed.isEmpty) return;
+    seen.removeAll(removed);
+    if (seen.isEmpty) _tabToursSeen.remove(userId);
+    _notify();
+  }
+
   Iterable<ActivityEvent> _tabEvents(String userId, String tab) {
     final kinds = _tabActivityKinds[tab] ?? const <ActivityKind>{};
     return _activity.where(
@@ -2401,7 +3871,12 @@ class TabangRepository {
   }
 
   /// Clears the dot for [tab] and remembers how much activity was on screen.
-  void markTabSeen(String userId, String tab) {
+  void markTabSeen(String userId, String tab) => _execute('markTabSeen', {
+    'userId': userId,
+    'tab': tab,
+  }, () => _markTabSeen(userId, tab));
+
+  void _markTabSeen(String userId, String tab) {
     if (!_tabActivityKinds.containsKey(tab)) return;
     final count = _tabEvents(userId, tab).length;
     final previous = _tabSeen[userId]?[tab];
@@ -2409,7 +3884,14 @@ class TabangRepository {
     if (previous != count) _notify();
   }
 
-  void flagMessage(String threadId, String messageId, ModerationFlag flag) {
+  void flagMessage(String threadId, String messageId, ModerationFlag flag) =>
+      _execute('flagMessage', {
+        'threadId': threadId,
+        'messageId': messageId,
+        'flag': flag,
+      }, () => _flagMessage(threadId, messageId, flag));
+
+  void _flagMessage(String threadId, String messageId, ModerationFlag flag) {
     final index = _threads.indexWhere((t) => t.id == threadId);
     if (index == -1) return;
     final thread = _threads[index];
@@ -2421,7 +3903,13 @@ class TabangRepository {
     _notify();
   }
 
-  void setThreadMuted(String threadId, bool muted) {
+  void setThreadMuted(String threadId, bool muted) => _execute(
+    'setThreadMuted',
+    {'threadId': threadId, 'muted': muted},
+    () => _setThreadMuted(threadId, muted),
+  );
+
+  void _setThreadMuted(String threadId, bool muted) {
     final index = _threads.indexWhere((t) => t.id == threadId);
     if (index == -1) return;
     _threads[index] = _threads[index].copyWith(isMuted: muted);
@@ -2430,7 +3918,13 @@ class TabangRepository {
 
   /// Ask the other participant to reveal real identities. This is a request,
   /// not a reveal: identities stay hidden until the other side accepts.
-  bool requestIdentityReveal(String threadId, String requesterId) {
+  bool requestIdentityReveal(String threadId, String requesterId) => _execute(
+    'requestIdentityReveal',
+    {'threadId': threadId, 'requesterId': requesterId},
+    () => _requestIdentityReveal(threadId, requesterId),
+  );
+
+  bool _requestIdentityReveal(String threadId, String requesterId) {
     final index = _threads.indexWhere((t) => t.id == threadId);
     if (index == -1) return false;
     final thread = _threads[index];
@@ -2447,7 +3941,13 @@ class TabangRepository {
 
   /// Accept the other participant's reveal request. Both sides have now
   /// explicitly consented, so real names and contact details may be shown.
-  bool acceptIdentityReveal(String threadId, String accepterId) {
+  bool acceptIdentityReveal(String threadId, String accepterId) => _execute(
+    'acceptIdentityReveal',
+    {'threadId': threadId, 'accepterId': accepterId},
+    () => _acceptIdentityReveal(threadId, accepterId),
+  );
+
+  bool _acceptIdentityReveal(String threadId, String accepterId) {
     final index = _threads.indexWhere((t) => t.id == threadId);
     if (index == -1) return false;
     final thread = _threads[index];
@@ -2466,7 +3966,13 @@ class TabangRepository {
     return true;
   }
 
-  bool declineIdentityReveal(String threadId, String declinerId) {
+  bool declineIdentityReveal(String threadId, String declinerId) => _execute(
+    'declineIdentityReveal',
+    {'threadId': threadId, 'declinerId': declinerId},
+    () => _declineIdentityReveal(threadId, declinerId),
+  );
+
+  bool _declineIdentityReveal(String threadId, String declinerId) {
     final index = _threads.indexWhere((t) => t.id == threadId);
     if (index == -1) return false;
     final thread = _threads[index];
@@ -2488,12 +3994,36 @@ class TabangRepository {
     required String reason,
     String? details,
     String? threadId,
+  }) => _execute(
+    'submitReport',
+    {
+      'reporterId': reporterId,
+      'reportedUserId': reportedUserId,
+      'reason': reason,
+      'details': details,
+      'threadId': threadId,
+    },
+    () => _submitReport(
+      reporterId: reporterId,
+      reportedUserId: reportedUserId,
+      reason: reason,
+      details: details,
+      threadId: threadId,
+    ),
+  );
+
+  UserReport _submitReport({
+    required String reporterId,
+    required String reportedUserId,
+    required String reason,
+    String? details,
+    String? threadId,
   }) {
     final reporter = userById(reporterId);
     final reported = userById(reportedUserId);
     final trimmedDetails = details?.trim();
     final report = UserReport(
-      id: 'RPT-${(_reports.length + 1).toString().padLeft(3, '0')}',
+      id: 'RPT-${operationId?.substring(20) ?? (_reports.length + 1).toString().padLeft(3, '0')}',
       reporterId: reporterId,
       reporterAlias: reporter?.alias ?? 'Unknown',
       reportedUserId: reportedUserId,
@@ -2564,6 +4094,16 @@ class TabangRepository {
     required String userId,
     required ActivityKind kind,
     required String summary,
+  }) => _execute('logProfileActivity', {
+    'userId': userId,
+    'kind': kind,
+    'summary': summary,
+  }, () => _logProfileActivity(userId: userId, kind: kind, summary: summary));
+
+  void _logProfileActivity({
+    required String userId,
+    required ActivityKind kind,
+    required String summary,
   }) {
     _logActivity(
       kind: kind,
@@ -2574,7 +4114,13 @@ class TabangRepository {
     _notify();
   }
 
-  bool resolveReport(String reportId, ReportStatus status) {
+  bool resolveReport(String reportId, ReportStatus status) => _execute(
+    'resolveReport',
+    {'reportId': reportId, 'status': status},
+    () => _resolveReport(reportId, status),
+  );
+
+  bool _resolveReport(String reportId, ReportStatus status) {
     final index = _reports.indexWhere((r) => r.id == reportId);
     if (index == -1) return false;
     _reports[index] = _reports[index].copyWith(status: status);
@@ -2582,7 +4128,12 @@ class TabangRepository {
     return true;
   }
 
-  bool blockUser(String blockerId, String blockedId) {
+  bool blockUser(String blockerId, String blockedId) => _execute('blockUser', {
+    'blockerId': blockerId,
+    'blockedId': blockedId,
+  }, () => _blockUser(blockerId, blockedId));
+
+  bool _blockUser(String blockerId, String blockedId) {
     if (blockerId == blockedId) return false;
     if (!canBlock(blockerId, blockedId)) return false;
     _blocks.add('$blockerId|$blockedId');
@@ -2591,7 +4142,13 @@ class TabangRepository {
     return true;
   }
 
-  bool unblockUser(String blockerId, String blockedId) {
+  bool unblockUser(String blockerId, String blockedId) => _execute(
+    'unblockUser',
+    {'blockerId': blockerId, 'blockedId': blockedId},
+    () => _unblockUser(blockerId, blockedId),
+  );
+
+  bool _unblockUser(String blockerId, String blockedId) {
     final key = '$blockerId|$blockedId';
     if (!_blocks.remove(key)) return false;
     _unblockedAt[key] = DateTime.now();
@@ -2608,6 +4165,14 @@ class TabangRepository {
   /// value must be positive, and the change is written to the activity log so
   /// the rest of the chapter can see why the score moved.
   bool setReadinessTargets(
+    ReadinessTargets targets, {
+    required String actorId,
+  }) => _execute('setReadinessTargets', {
+    'targets': targets,
+    'actorId': actorId,
+  }, () => _setReadinessTargets(targets, actorId: actorId));
+
+  bool _setReadinessTargets(
     ReadinessTargets targets, {
     required String actorId,
   }) {
@@ -2634,7 +4199,13 @@ class TabangRepository {
   }
 
   /// Restores the shipped planning targets. Admin only, same as setting them.
-  bool resetReadinessTargets({required String actorId}) {
+  bool resetReadinessTargets({required String actorId}) => _execute(
+    'resetReadinessTargets',
+    {'actorId': actorId},
+    () => _resetReadinessTargets(actorId: actorId),
+  );
+
+  bool _resetReadinessTargets({required String actorId}) {
     final actor = userById(actorId);
     if (actor == null || actor.role != UserRole.admin) return false;
     if (_readinessTargets == ReadinessTargets.defaults) return true;
@@ -2759,7 +4330,11 @@ class TabangRepository {
 
   /// Reset the simulated store to its seed state. Intended for tests so one
   /// lifecycle test cannot leak responses or reports into the next.
-  void resetForTesting() {
+  void resetForTesting() => resetDemo();
+
+  void resetDemo() {
+    _nextDriveNumber = 6;
+    EligibilityEngine.directory.clear();
     _users.clear();
     _units.clear();
     _requests.clear();
@@ -2769,6 +4344,8 @@ class TabangRepository {
     _reports.clear();
     _activity.clear();
     _drives.clear();
+    _approvedFacilities.clear();
+    _pendingFacilities.clear();
     _content.clear();
     _removedUnits.clear();
     _blocks.clear();
@@ -2777,8 +4354,19 @@ class TabangRepository {
     // drive interest survive into the next test.
     _donorApplications.clear();
     _driveInterests.clear();
+    _donationRegister.clear();
+    _registerExports.clear();
+    _personalExports.clear();
+    _nextRegisterNumber = 1;
+    _nextRegisterExportNumber = 1;
+    _registerDefaultColumns = null;
+    _registerUserColumns.clear();
     _readinessTargets = ReadinessTargets.defaults;
     _tabSeen.clear();
+    _tabToursSeen.clear();
+    _notificationRead.clear();
+    _notificationUnread.clear();
+    _notificationPinned.clear();
     currentUser = null;
     _seed();
     _notify();
@@ -2838,7 +4426,13 @@ class TabangRepository {
     return (flag: ModerationFlag.clean, reason: null);
   }
 
-  void addModerationKeyword(ModerationFlag flag, String keyword) {
+  void addModerationKeyword(ModerationFlag flag, String keyword) => _execute(
+    'addModerationKeyword',
+    {'flag': flag, 'keyword': keyword},
+    () => _addModerationKeyword(flag, keyword),
+  );
+
+  void _addModerationKeyword(ModerationFlag flag, String keyword) {
     final trimmed = keyword.trim();
     if (trimmed.isEmpty) return;
     final list = moderationKeywords[flag];
@@ -2847,7 +4441,13 @@ class TabangRepository {
     _notify();
   }
 
-  void removeModerationKeyword(ModerationFlag flag, String keyword) {
+  void removeModerationKeyword(ModerationFlag flag, String keyword) => _execute(
+    'removeModerationKeyword',
+    {'flag': flag, 'keyword': keyword},
+    () => _removeModerationKeyword(flag, keyword),
+  );
+
+  void _removeModerationKeyword(ModerationFlag flag, String keyword) {
     moderationKeywords[flag]?.remove(keyword);
     _notify();
   }
@@ -2885,7 +4485,7 @@ class TabangRepository {
       ),
       AppUser(
         id: 'USR-002',
-        firstName: 'Maria Teresa',
+        firstName: 'Teresa',
         lastName: 'Santos',
         alias: 'Tere',
         email: 'tere.santos@tabang.app',
@@ -2936,7 +4536,7 @@ class TabangRepository {
         status: AccountStatus.suspended,
         warningCount: 3,
         suspensionReason: 'Multiple no-shows for urgent blood donations.',
-        lastDonationDate: daysAgo(95),
+        lastDonationDate: daysAgo(94),
         totalDonations: 6,
         bloodCardVerified: true,
       ),
@@ -2961,9 +4561,9 @@ class TabangRepository {
       AppUser(
         id: 'USR-006',
         firstName: 'Noel',
-        lastName: 'Villanueva',
+        lastName: 'Villaruel',
         alias: 'Noel',
-        email: 'noel.villanueva@tabang.app',
+        email: 'noel.villaruel@tabang.app',
         phone: '+63 906 223 1199',
         // Seeded so the map shows a real heat spread: Zone 1, Matti and
         // Zone 3 carry several donors while the outer barangays stay low.
@@ -2992,16 +4592,16 @@ class TabangRepository {
         weightKg: 54,
         registeredOn: daysAgo(95),
         status: AccountStatus.verified,
-        lastDonationDate: daysAgo(120),
+        lastDonationDate: daysAgo(118),
         totalDonations: 3,
         bloodCardVerified: true,
       ),
       AppUser(
         id: 'USR-008',
         firstName: 'Karl',
-        lastName: 'Mendoza',
+        lastName: 'Manalo',
         alias: 'Karl',
-        email: 'karl.mendoza@tabang.app',
+        email: 'karl.manalo@tabang.app',
         phone: '+63 939 664 5512',
         barangay: 'Igpit',
         role: UserRole.donor,
@@ -3112,9 +4712,9 @@ class TabangRepository {
       AppUser(
         id: 'USR-017',
         firstName: 'Arnel',
-        lastName: 'Bautista',
+        lastName: 'Baldomero',
         alias: 'Arnel',
-        email: 'arnel.bautista@tabang.app',
+        email: 'arnel.baldomero@tabang.app',
         phone: '+63 915 330 6614',
         barangay: 'Binaton',
         role: UserRole.donor,
@@ -3123,7 +4723,7 @@ class TabangRepository {
         weightKg: 77,
         registeredOn: daysAgo(380),
         status: AccountStatus.verified,
-        lastDonationDate: daysAgo(120),
+        lastDonationDate: daysAgo(122),
         totalDonations: 11,
         bloodCardVerified: true,
       ),
@@ -3159,7 +4759,7 @@ class TabangRepository {
         weightKg: 53,
         registeredOn: daysAgo(160),
         status: AccountStatus.verified,
-        lastDonationDate: daysAgo(140),
+        lastDonationDate: daysAgo(143),
         totalDonations: 2,
         bloodCardVerified: true,
       ),
@@ -3195,7 +4795,7 @@ class TabangRepository {
         weightKg: 79,
         registeredOn: daysAgo(520),
         status: AccountStatus.verified,
-        lastDonationDate: daysAgo(200),
+        lastDonationDate: daysAgo(203),
         totalDonations: 18,
         bloodCardVerified: true,
       ),
@@ -3231,7 +4831,7 @@ class TabangRepository {
         weightKg: 72,
         registeredOn: daysAgo(240),
         status: AccountStatus.verified,
-        lastDonationDate: daysAgo(110),
+        lastDonationDate: daysAgo(113),
         totalDonations: 6,
         bloodCardVerified: true,
       ),
@@ -3254,10 +4854,10 @@ class TabangRepository {
       // request forms and keeps the directory realistic.
       AppUser(
         id: 'USR-024',
-        firstName: 'Ana Liza',
+        firstName: 'Andrea',
         lastName: 'Dizon',
-        alias: 'Ana',
-        email: 'ana.dizon@tabang.app',
+        alias: 'Andrea',
+        email: 'andrea.dizon@tabang.app',
         phone: '+63 917 230 1144',
         barangay: 'Zone 3',
         role: UserRole.recipient,
@@ -3478,7 +5078,7 @@ class TabangRepository {
       AppUser(
         id: 'USR-038',
         firstName: 'Kairos',
-        lastName: 'Villanueva',
+        lastName: 'Villaflor',
         alias: 'Kai',
         email: 'community@tabang.app',
         phone: '+63 917 555 0101',
@@ -3515,9 +5115,9 @@ class TabangRepository {
       AppUser(
         id: 'USR-040',
         firstName: 'Joanna',
-        lastName: 'Lim',
+        lastName: 'Lacson',
         alias: 'Joanna',
-        email: 'joanna.lim@tabang.app',
+        email: 'joanna.lacson@tabang.app',
         phone: '+63 918 341 2277',
         barangay: 'Colorado',
         role: UserRole.donor,
@@ -3526,7 +5126,7 @@ class TabangRepository {
         weightKg: 57,
         registeredOn: daysAgo(260),
         status: AccountStatus.verified,
-        lastDonationDate: daysAgo(96),
+        lastDonationDate: daysAgo(99),
         totalDonations: 2,
         lastActiveAt: daysAgo(38),
       ),
@@ -3769,6 +5369,7 @@ class TabangRepository {
         id: 'REQ-001',
         requesterId: 'USR-009',
         patientAlias: 'Patient 209',
+        patientName: 'Elena Magbanua',
         bloodType: BloodType.oNeg,
         component: BloodComponent.packedRbc,
         unitsNeeded: 3,
@@ -3784,6 +5385,7 @@ class TabangRepository {
         id: 'REQ-002',
         requesterId: 'USR-009',
         patientAlias: 'Patient 214',
+        patientName: 'Teodoro Salazar',
         bloodType: BloodType.aPos,
         component: BloodComponent.platelets,
         unitsNeeded: 2,
@@ -3798,6 +5400,7 @@ class TabangRepository {
         id: 'REQ-003',
         requesterId: 'USR-009',
         patientAlias: 'Patient 118',
+        patientName: 'Lourdes Abellera',
         bloodType: BloodType.bPos,
         component: BloodComponent.wholeBlood,
         unitsNeeded: 1,
@@ -3815,6 +5418,7 @@ class TabangRepository {
         id: 'REQ-004',
         requesterId: 'USR-024',
         patientAlias: 'Patient 312',
+        patientName: 'Rosalinda Quijano',
         bloodType: BloodType.aPos,
         component: BloodComponent.plasma,
         unitsNeeded: 2,
@@ -3827,6 +5431,7 @@ class TabangRepository {
         id: 'REQ-005',
         requesterId: 'USR-025',
         patientAlias: 'Patient 041',
+        patientName: 'Nestor Villablanca',
         bloodType: BloodType.bPos,
         component: BloodComponent.wholeBlood,
         unitsNeeded: 2,
@@ -3843,6 +5448,7 @@ class TabangRepository {
         id: 'REQ-006',
         requesterId: 'USR-026',
         patientAlias: 'Patient 177',
+        patientName: 'Marietta Cabanlit',
         bloodType: BloodType.oPos,
         component: BloodComponent.platelets,
         unitsNeeded: 1,
@@ -3857,6 +5463,7 @@ class TabangRepository {
         id: 'REQ-007',
         requesterId: 'USR-029',
         patientAlias: 'Patient 205',
+        patientName: 'Danilo Escabarte',
         bloodType: BloodType.oNeg,
         component: BloodComponent.packedRbc,
         unitsNeeded: 4,
@@ -3866,12 +5473,13 @@ class TabangRepository {
         createdAt: now.subtract(const Duration(hours: 16)),
         status: RequestStatus.open,
         source: RequestSource.donorNetwork,
-        note: 'Trauma case in the emergency room; universal donor needed.',
+        note: 'Trauma case in the emergency room. Universal donor needed.',
       ),
       BloodRequest(
         id: 'REQ-008',
         requesterId: 'USR-033',
         patientAlias: 'Patient 390',
+        patientName: 'Josefina Lanticse',
         bloodType: BloodType.aPos,
         component: BloodComponent.packedRbc,
         unitsNeeded: 1,
@@ -3886,6 +5494,7 @@ class TabangRepository {
         id: 'REQ-009',
         requesterId: 'USR-037',
         patientAlias: 'Patient 088',
+        patientName: 'Rogelio Balansag',
         bloodType: BloodType.aNeg,
         component: BloodComponent.wholeBlood,
         unitsNeeded: 2,
@@ -3900,6 +5509,7 @@ class TabangRepository {
         id: 'REQ-010',
         requesterId: 'USR-031',
         patientAlias: 'Patient 143',
+        patientName: 'Corazon Tampus',
         bloodType: BloodType.abNeg,
         component: BloodComponent.plasma,
         unitsNeeded: 1,
@@ -3914,6 +5524,7 @@ class TabangRepository {
         id: 'REQ-011',
         requesterId: 'USR-038',
         patientAlias: 'Patient 055',
+        patientName: 'Wilfredo Ampo',
         bloodType: BloodType.oPos,
         component: BloodComponent.wholeBlood,
         unitsNeeded: 1,
@@ -4546,6 +6157,11 @@ class TabangRepository {
         imageAsset: 'assets/images/Learn & Prepare/Plan Your Recovery After Donation.jpg',
       ),
     ]);
+    _donationRegister.clear();
+    _seedDonationRegisterFromUsers();
+    _registerExports.clear();
+    _personalExports.clear();
+    _nextRegisterExportNumber = 1;
   }
 }
 

@@ -1,3 +1,5 @@
+import '../../core/account_api.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../core/auth.dart';
@@ -40,7 +42,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   String? _barangay;
   DateTime? _birthDate;
-  bool _obscure = true;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
   bool _busy = false;
   String? _error;
 
@@ -48,7 +51,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
   int _step = 0;
 
   @override
+  void initState() {
+    super.initState();
+    // Rebuild as the two password fields change so the live match hint and
+    // the confirm field's error state always reflect what is typed.
+    _passwordController.addListener(_onPasswordChanged);
+    _confirmController.addListener(_onPasswordChanged);
+  }
+
+  void _onPasswordChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _passwordController.removeListener(_onPasswordChanged);
+    _confirmController.removeListener(_onPasswordChanged);
     _firstNameController.dispose();
     _middleNameController.dispose();
     _lastNameController.dispose();
@@ -71,28 +89,75 @@ class _RegisterScreenState extends State<RegisterScreen> {
     ].where((part) => part.isNotEmpty).join(' ');
   }
 
+  int? get _age {
+    final dob = _birthDate;
+    if (dob == null) return null;
+    final now = DateTime.now();
+    var years = now.year - dob.year;
+    if (now.month < dob.month ||
+        (now.month == dob.month && now.day < dob.day)) {
+      years--;
+    }
+    return years;
+  }
+
   Future<void> _pickBirthDate() async {
     final now = DateTime.now();
+    // The picker stops at the 18th birthday: TABANG accounts are for adults,
+    // so a minor's date cannot even be selected.
+    final latest = DateTime(now.year - 18, now.month, now.day);
     final picked = await showDatePicker(
       context: context,
-      initialDate: DateTime(now.year - 25, now.month, now.day),
-      firstDate: DateTime(now.year - 100),
-      lastDate: now,
-      helpText: 'Select your birth date',
+      initialDate: _birthDate ?? DateTime(now.year - 25, now.month, now.day),
+      firstDate: DateTime(now.year - 100, now.month, now.day),
+      lastDate: latest,
+      helpText: 'Select your birth date (18+)',
     );
     if (picked != null) {
       setState(() {
         _birthDate = picked;
         _birthDateController.text = formatDate(picked);
+        _error = null;
       });
     }
   }
 
+  bool get _passwordsMatch =>
+      _passwordController.text.isNotEmpty &&
+      _confirmController.text == _passwordController.text;
+
   Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_busy) return;
+    final age = _age;
+    if (_birthDate == null || (age != null && age < 18)) {
+      setState(() {
+        _step = 1;
+        _error =
+            'You must be at least 18 years old to create a TABANG account.';
+      });
+      return;
+    }
+    if (!(_formKey.currentState?.validate() ?? false)) return;
 
     if (_barangay == null) {
       setState(() => _error = 'Select your barangay.');
+      return;
+    }
+
+    // Primary passwords are case- and whitespace-exact: the confirmation must
+    // match character for character, including when the field was left empty.
+    if (_passwordController.text.length < 8) {
+      setState(() => _error = 'Use a password of at least 8 characters.');
+      return;
+    }
+    if (_confirmController.text.isEmpty) {
+      setState(() => _error = 'Type your password again to confirm it.');
+      return;
+    }
+    if (_confirmController.text != _passwordController.text) {
+      setState(
+        () => _error = 'Passwords do not match. Retype the confirmation.',
+      );
       return;
     }
 
@@ -101,19 +166,29 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _error = null;
     });
 
-    await Future<void>.delayed(const Duration(milliseconds: 220));
-
-    final result = AuthService.instance.register(
-      firstName: _firstNameController.text,
-      middleName: _middleNameController.text,
-      lastName: _lastNameController.text,
-      alias: _aliasController.text,
-      email: _emailController.text,
-      password: _passwordController.text,
-      phone: _phoneController.text,
-      barangay: _barangay!,
-      birthDate: _birthDate,
-    );
+    final result = AccountApi.enabled
+        ? await AccountApi.instance.authenticate('register', {
+            'firstName': _firstNameController.text,
+            'middleName': _middleNameController.text,
+            'lastName': _lastNameController.text,
+            'alias': _aliasController.text,
+            'email': _emailController.text,
+            'password': _passwordController.text,
+            'phone': _phoneController.text,
+            'barangay': _barangay!,
+            'birthDate': _birthDate,
+          })
+        : AuthService.instance.register(
+            firstName: _firstNameController.text,
+            middleName: _middleNameController.text,
+            lastName: _lastNameController.text,
+            alias: _aliasController.text,
+            email: _emailController.text,
+            password: _passwordController.text,
+            phone: _phoneController.text,
+            barangay: _barangay!,
+            birthDate: _birthDate,
+          );
 
     if (!mounted) return;
 
@@ -148,7 +223,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       ),
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(TabangSpace.xxl),
+          padding: EdgeInsets.all(
+            MediaQuery.sizeOf(context).width < 500 ? 18 : TabangSpace.xxl,
+          ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 520),
             child: Form(
@@ -185,13 +262,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   const SizedBox(height: 6),
                   Text(
                     _step == 0
-                        ? 'First, tell us who you are. Your real name is '
-                              'never shown to other users.'
+                        ? 'Use sample details for this study. Other members see your nickname.'
                         : _step == 1
                         ? 'A few details so we can match you safely.'
                         : 'Review everything, then choose a password.',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       color: context.textMuted,
                       height: 1.5,
                     ),
@@ -212,7 +288,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         children: [
                           const Icon(
                             Icons.error_outline,
-                            size: 16,
+                            size: 17,
                             color: TabangColors.danger,
                           ),
                           const SizedBox(width: TabangSpace.sm),
@@ -220,7 +296,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             child: Text(
                               _error!,
                               style: const TextStyle(
-                                fontSize: 12,
+                                fontSize: 13,
                                 color: TabangColors.danger,
                                 height: 1.4,
                               ),
@@ -260,7 +336,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 Text(
                                   'Community account',
                                   style: TextStyle(
-                                    fontSize: 12.5,
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w700,
                                     color: context.textColor,
                                   ),
@@ -271,7 +347,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   'chat right away. You can register as a '
                                   'volunteer donor later from your profile.',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     height: 1.45,
                                     color: context.textMuted,
                                   ),
@@ -399,16 +475,29 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       controller: _birthDateController,
                       readOnly: true,
                       onTap: _pickBirthDate,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Birth date',
-                        prefixIcon: Icon(Icons.cake_outlined, size: 18),
-                        suffixIcon: Icon(
+                        prefixIcon: const Icon(Icons.cake_outlined, size: 18),
+                        suffixIcon: const Icon(
                           Icons.calendar_today_outlined,
-                          size: 16,
+                          size: 17,
+                        ),
+                        helperText: 'You must be at least 18 years old',
+                        helperStyle: TextStyle(
+                          fontSize: 14,
+                          color: context.textMuted,
                         ),
                       ),
-                      validator: (_) =>
-                          _birthDate == null ? 'Select your birth date' : null,
+                      validator: (_) {
+                        if (_birthDate == null) {
+                          return 'Select your birth date';
+                        }
+                        final age = _age;
+                        if (age != null && age < 18) {
+                          return 'TABANG accounts are for ages 18 and up';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: TabangSpace.md),
                     TabangDropdown<String>(
@@ -433,38 +522,84 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     _label(context, 'Security'),
                     const SizedBox(height: TabangSpace.sm),
                     TextFormField(
+                      key: const ValueKey('registerPassword'),
                       controller: _passwordController,
-                      obscureText: _obscure,
+                      obscureText: _obscurePassword,
+                      autofillHints: const [AutofillHints.newPassword],
+                      textInputAction: TextInputAction.next,
                       decoration: InputDecoration(
                         labelText: 'Password',
                         prefixIcon: const Icon(Icons.lock_outline, size: 18),
                         helperText: 'At least 8 characters',
                         suffixIcon: IconButton(
+                          tooltip: _obscurePassword
+                              ? 'Show password'
+                              : 'Hide password',
                           icon: Icon(
-                            _obscure
+                            _obscurePassword
                                 ? Icons.visibility_outlined
                                 : Icons.visibility_off_outlined,
                             size: 18,
                           ),
-                          onPressed: () => setState(() => _obscure = !_obscure),
+                          onPressed: () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
                         ),
                       ),
-                      validator: (v) => (v == null || v.length < 8)
-                          ? 'Use at least 8 characters'
-                          : null,
+                      validator: (v) {
+                        if (v == null || v.isEmpty) {
+                          return 'Enter a password';
+                        }
+                        if (v.length < 8) {
+                          return 'Use at least 8 characters';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: TabangSpace.md),
                     TextFormField(
+                      key: const ValueKey('registerConfirmPassword'),
                       controller: _confirmController,
-                      obscureText: _obscure,
-                      decoration: const InputDecoration(
+                      obscureText: _obscureConfirm,
+                      autofillHints: const [AutofillHints.newPassword],
+                      textInputAction: TextInputAction.done,
+                      onFieldSubmitted: (_) => _submit(),
+                      decoration: InputDecoration(
                         labelText: 'Confirm password',
-                        prefixIcon: Icon(Icons.lock_reset_outlined, size: 18),
+                        prefixIcon: const Icon(
+                          Icons.lock_reset_outlined,
+                          size: 18,
+                        ),
                         helperText: 'Type the same password again',
+                        suffixIcon: IconButton(
+                          tooltip: _obscureConfirm
+                              ? 'Show confirmation'
+                              : 'Hide confirmation',
+                          icon: Icon(
+                            _obscureConfirm
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            size: 18,
+                          ),
+                          onPressed: () => setState(
+                            () => _obscureConfirm = !_obscureConfirm,
+                          ),
+                        ),
                       ),
-                      validator: (v) => v != _passwordController.text
-                          ? 'Passwords do not match'
-                          : null,
+                      validator: (v) {
+                        if (v == null || v.isEmpty) {
+                          return 'Type your password again';
+                        }
+                        if (v != _passwordController.text) {
+                          return 'Passwords do not match';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: TabangSpace.sm),
+                    _PasswordMatchHint(
+                      hasInput: _confirmController.text.isNotEmpty,
+                      matches: _passwordsMatch,
                     ),
 
                     const SizedBox(height: TabangSpace.lg),
@@ -511,12 +646,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   if (_step == 2) ...[
                     const SizedBox(height: TabangSpace.md),
                     Text(
-                      'By registering you agree that TABANG stores your blood '
-                      'type and donation history to enforce eligibility rules, '
-                      'in line with RA 10173.',
+                      'Use fictional details and a password you do not use elsewhere. Your next step is to choose a picture and privacy settings.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.5,
                         color: context.textMuted,
                         height: 1.5,
                       ),
@@ -540,6 +673,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (_birthDate == null && _step == 1) {
       setState(() => _error = 'Select your birth date.');
       return;
+    }
+    if (_step == 1) {
+      final age = _age;
+      if (age == null || age < 18) {
+        setState(
+          () => _error =
+              'You must be at least 18 years old to create a TABANG account.',
+        );
+        return;
+      }
     }
     setState(() {
       _step = (_step + 1).clamp(0, 2);
@@ -574,7 +717,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 Text(
                   '${i + 1}. ${labels[i]}',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: i == _step ? FontWeight.w700 : FontWeight.w500,
                     color: i <= _step
                         ? TabangColors.crimson
@@ -599,7 +742,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           Text(
             'REVIEW',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.8,
               color: context.textMuted,
@@ -641,7 +784,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           Expanded(
             child: Text(
               label,
-              style: TextStyle(fontSize: 11.5, color: context.textMuted),
+              style: TextStyle(fontSize: 12.5, color: context.textMuted),
             ),
           ),
           Expanded(
@@ -649,7 +792,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               value,
               textAlign: TextAlign.right,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
                 color: context.textColor,
               ),
@@ -664,11 +807,64 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return Text(
       text.toUpperCase(),
       style: TextStyle(
-        fontSize: 10,
+        fontSize: 11,
         fontWeight: FontWeight.w700,
         letterSpacing: 0.8,
         color: context.textMuted,
       ),
+    );
+  }
+}
+
+/// Live confirmation status under the two password fields. It stays neutral
+/// while the confirmation is empty, turns crimson with a plain message when
+/// the entries differ, and green with a check once both match.
+class _PasswordMatchHint extends StatelessWidget {
+  const _PasswordMatchHint({required this.hasInput, required this.matches});
+
+  final bool hasInput;
+  final bool matches;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!hasInput) {
+      return Row(
+        children: [
+          Icon(Icons.info_outline, size: 15, color: context.textMuted),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              'Re-enter the same password above. Both fields must match.',
+              style: TextStyle(fontSize: 14, color: context.textMuted),
+            ),
+          ),
+        ],
+      );
+    }
+    final color = matches
+        ? (context.isDark ? const Color(0xFF7FD9A8) : TabangColors.success)
+        : (context.isDark ? const Color(0xFFFFB4A8) : TabangColors.crimson);
+    return Row(
+      children: [
+        Icon(
+          matches ? Icons.check_circle_outline : Icons.error_outline,
+          size: 16,
+          color: color,
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            matches
+                ? 'Passwords match.'
+                : 'Passwords do not match yet. Check both fields.',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

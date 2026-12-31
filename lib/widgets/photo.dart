@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../core/image_credits.dart';
@@ -45,11 +48,12 @@ class TabangPhoto extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final credit = creditForAsset(asset, label: creditLabel);
+    final uploaded = asset?.startsWith('data:image/png;base64,') ?? false;
+    final credit = uploaded ? null : creditForAsset(asset, label: creditLabel);
     final image = asset == null
         ? _fallback(context)
-        : Image.asset(
-            asset!,
+        : Image(
+            image: _provider(context, asset!, uploaded: uploaded),
             fit: fit,
             alignment: alignment,
             width: width,
@@ -91,6 +95,47 @@ class TabangPhoto extends StatelessWidget {
         Positioned.fill(child: overlay!),
       ],
     );
+  }
+
+  /// Decoded uploads reused across rebuilds.
+  ///
+  /// A camera photo stored as a `data:` URI used to be base64-decoded on every
+  /// build, and each decode produced a brand-new [MemoryImage], so Flutter's
+  /// image cache never hit and the PNG was re-decoded for every rebuild of the
+  /// page. Keying the cache by the data URI means an unchanged photo returns
+  /// the same [Uint8List] instance, which compares equal to the cached image.
+  static final Map<String, Uint8List> _uploadCache = <String, Uint8List>{};
+  static const int _uploadCacheLimit = 12;
+
+  /// Builds the image provider for [asset], decoding at roughly the painted
+  /// size. Avatar boxes (40–60 px) used to receive the full-resolution bitmap:
+  /// a multi-megapixel upload became a multi-megapixel texture for a small
+  /// circle. Uploads without an explicit size default to a 320 px decode.
+  ImageProvider _provider(
+    BuildContext context,
+    String asset, {
+    required bool uploaded,
+  }) {
+    final ImageProvider base = uploaded
+        ? MemoryImage(_decodeUpload(asset))
+        : AssetImage(asset);
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    final target = width ?? height ?? (uploaded ? 320.0 : null);
+    if (target == null) return base;
+    final cacheExtent = (target * dpr).round().clamp(1, 2048);
+    return ResizeImage.resizeIfNeeded(cacheExtent, null, base);
+  }
+
+  static Uint8List _decodeUpload(String asset) {
+    final cached = _uploadCache[asset];
+    if (cached != null) return cached;
+    final comma = asset.indexOf(',');
+    final bytes = base64Decode(comma < 0 ? asset : asset.substring(comma + 1));
+    if (_uploadCache.length >= _uploadCacheLimit) {
+      _uploadCache.remove(_uploadCache.keys.first);
+    }
+    _uploadCache[asset] = bytes;
+    return bytes;
   }
 
   Widget _fallback(BuildContext context) {
@@ -249,10 +294,7 @@ Future<void> showImageCreditDialog(BuildContext context, ImageCredit credit) {
               const SizedBox(height: 8),
               Text(
                 '${credit.author} · ${credit.license}',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: dialogContext.textMuted,
-                ),
+                style: TextStyle(fontSize: 14, color: dialogContext.textMuted),
               ),
               // No asset path here: file directories are implementation
               // detail, not something a reader needs.

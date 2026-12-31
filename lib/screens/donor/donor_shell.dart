@@ -4,13 +4,19 @@ import '../../core/models.dart';
 import '../../core/repository.dart';
 import '../../theme.dart';
 import '../../widgets/account_warning.dart';
+import '../../widgets/animated_background.dart';
 import '../../widgets/common.dart';
+import '../../widgets/digos_vector_map.dart';
 import '../../widgets/layout.dart';
+import '../../widgets/notification_bell.dart';
 import '../../widgets/onboarding.dart';
+import '../../widgets/rail.dart';
+import '../../widgets/shell_navigation.dart';
 import '../../widgets/photo.dart';
 import '../shared/about_help_page.dart';
 import '../shared/profile_page.dart';
 import '../shared/settings_page.dart';
+import '../shared/user_notifications_page.dart';
 import 'blood_bank_page.dart';
 import 'chat_page.dart';
 import 'discover_page.dart';
@@ -40,6 +46,8 @@ class DonorShell extends StatefulWidget {
     this.onCompactNavChanged,
     this.railPinned = true,
     this.onRailPinnedChanged,
+    this.textScale = 1.0,
+    this.onTextScaleChanged,
   });
 
   final AppUser user;
@@ -57,15 +65,21 @@ class DonorShell extends StatefulWidget {
   final bool railPinned;
   final ValueChanged<bool>? onRailPinnedChanged;
 
+  /// Text size chosen in Settings (1.0 = default). Owned by the root app,
+  /// which applies it around the navigator; the shell only passes it through
+  /// to the Settings page.
+  final double textScale;
+  final ValueChanged<double>? onTextScaleChanged;
+
   @override
   State<DonorShell> createState() => _DonorShellState();
 }
 
-class _DonorShellState extends State<DonorShell> {
+class _DonorShellState extends State<DonorShell>
+    with ShellNavigation<DonorShell> {
   final TabangRepository _repo = TabangRepository.instance;
 
   int _index = 0;
-  bool _hovering = false;
 
   /// Request the community map asked the Requests tab to scroll to.
   String? _requestsFocusId;
@@ -74,43 +88,40 @@ class _DonorShellState extends State<DonorShell> {
   /// back to it after the last highlight cleared.
   int _requestsFocusToken = 0;
 
+  /// Drive the Home feed's "Map view" asked the Community map to select on
+  /// its Drives tab, and a counter bumped per hand-off so the same drive can
+  /// be selected again after the highlight was cleared.
+  String? _driveFocusId;
+  int _driveFocusToken = 0;
+
+  /// Chapter facility the Blood Bank's "Map view" asked the Community map to
+  /// select on its Facilities tab. Paired with a counter so the same hand-off
+  /// can be repeated after the selection was cleared.
+  String? _facilityFocusName;
+  int _facilityFocusToken = 0;
+
   /// Mirrors [DonorShell.railPinned] so the control still works when the shell
   /// is embedded without a preference owner (widget tests, previews).
   late bool _pinned = widget.railPinned;
 
-  /// The bottom bar slides away while the page scrolls toward its end and
-  /// comes back on the first scroll up or tab change.
-  bool _navHidden = false;
-
-  /// Pins the phone bar open so a long downward swipe cannot hide it.
-  bool _navPinned = false;
-
-  /// Horizontal scroll for the phone bar. Material gives vertical lists a
-  /// scrollbar on desktop but leaves horizontal rows bare, so the bar owns one.
-  final ScrollController _navScroll = ScrollController();
-
-  void _toggleNavPin() {
-    setState(() {
-      _navPinned = !_navPinned;
-      if (_navPinned) {
-        _navHidden = false;
-        _navDownTravel = 0;
-      }
-    });
-  }
-
-  /// Horizontal rails and tiny settling deltas must not toggle the bar, so
-  /// downward travel accumulates before hiding. Combined with the
-  /// "must have room left to scroll" guard this stops the bar bouncing at the
-  /// end of a list.
-  double _navDownTravel = 0;
-
-  /// True once the rail has finished sliding to its target width. Labels are
-  /// only laid out then, so the "TABANG" wordmark and nav labels can never be
-  /// squeezed into a narrow, wrapping column while the rail animates.
-  bool _railSettled = true;
+  @override
+  int get activeDestination => _index;
+  @override
+  int get messagesDestination => 4;
+  @override
+  AppUser get navigationUser => _repo.userById(widget.user.id) ?? widget.user;
+  @override
+  List<int> get phoneIndices => _phoneIndices;
+  @override
+  Map<int, String> get tourKeys => _tourKeys;
 
   final Map<int, Widget> _pages = {};
+
+  @override
+  final List<GlobalKey> sidebarItemKeys = List.generate(
+    _destinations.length,
+    (_) => GlobalKey(),
+  );
 
   // Profile, Settings and About & Help deliberately stay out of the rail:
   // they open from the account menu, so repeating them as destinations only
@@ -139,6 +150,16 @@ class _DonorShellState extends State<DonorShell> {
     1: 'bloodbank',
     2: 'find_donor',
     3: 'requests',
+    5: 'donor_hub',
+  };
+
+  /// First-visit tutorial key for each destination.
+  static const Map<int, String> _tourKeys = {
+    0: 'home',
+    1: 'bloodbank',
+    2: 'community',
+    3: 'requests',
+    4: 'messages',
     5: 'donor_hub',
   };
 
@@ -181,11 +202,10 @@ class _DonorShellState extends State<DonorShell> {
       // Home is already on screen at startup, so its dot would never clear.
       _repo.markTabSeen(widget.user.id, 'home');
       var user = _repo.userById(widget.user.id) ?? widget.user;
-      if (!user.onboardingCompleted) {
-        await showWelcomeGuide(context, user);
-        if (!mounted) return;
-        user = _repo.userById(widget.user.id) ?? user;
-      }
+      await maybeShowWelcomeGuide(context, user);
+      if (!mounted) return;
+      showDestinationTip(0);
+      user = _repo.userById(widget.user.id) ?? user;
       await showSignInWarningReminder(context, user: user);
     });
   }
@@ -193,7 +213,6 @@ class _DonorShellState extends State<DonorShell> {
   @override
   void dispose() {
     _repo.removeListener(_refresh);
-    _navScroll.dispose();
     super.dispose();
   }
 
@@ -225,6 +244,7 @@ class _DonorShellState extends State<DonorShell> {
 
   void _select(int index) {
     if (index < 0 || index >= _destinations.length) return;
+    dismissTip();
     final tabKey = _tabKeys[index];
     if (tabKey != null) _repo.markTabSeen(widget.user.id, tabKey);
     final compact =
@@ -235,9 +255,10 @@ class _DonorShellState extends State<DonorShell> {
     }
     setState(() {
       _index = index;
-      _navHidden = false;
+      resetNavigation();
       _pages.putIfAbsent(index, () => _buildPage(index));
     });
+    maybeTour(index);
   }
 
   /// Opens the Requests tab, optionally scrolling to one request. Rebuilds the
@@ -251,49 +272,33 @@ class _DonorShellState extends State<DonorShell> {
     _select(3);
   }
 
-  /// Slides the phone bottom bar away when the page scrolls toward its end
-  /// and brings it back on scroll up. The bar is pinned automatically at the
-  /// top or the bottom, and it needs real room left to scroll before it will
-  /// hide again, so it never bounces up and down at the end of a list.
-  bool _handleScrollNotification(ScrollNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    if (_navPinned) return false;
-    final metrics = notification.metrics;
-    final atTop = metrics.pixels <= metrics.minScrollExtent + 4;
-    final atBottom = metrics.extentAfter <= 4;
-    final atEdge = atTop || atBottom;
+  /// Opens the Community map on its Drives tab with [drive] selected. Rebuilds
+  /// the cached map page so it picks up the new focus target, the same way
+  /// [_openRequests] hands a request to the Requests tab.
+  void _openDriveMap(BloodDrive drive) {
+    setState(() {
+      _driveFocusId = drive.id;
+      _driveFocusToken++;
+      _pages[2] = _buildPage(2);
+    });
+    _select(2);
+  }
 
-    void showBar() {
-      _navDownTravel = 0;
-      if (_navHidden) setState(() => _navHidden = false);
-    }
-
-    if (notification is ScrollUpdateNotification) {
-      if (atEdge) {
-        showBar();
-        return false;
-      }
-      final delta = notification.scrollDelta ?? 0;
-      if (delta > 0) {
-        _navDownTravel += delta;
-        // Hide only after a deliberate downward swipe with plenty of list
-        // left; a bar that disappears with 100 px to go is what made the
-        // page feel like it was fighting the user.
-        if (_navDownTravel > 72 && metrics.extentAfter > 140 && !_navHidden) {
-          setState(() => _navHidden = true);
-          _navDownTravel = 0;
-        }
-      } else if (delta < -2) {
-        showBar();
-      }
-    } else if (notification is ScrollEndNotification) {
-      if (atEdge) showBar();
-      _navDownTravel = 0;
-    } else if (notification is OverscrollNotification) {
-      // A pull past the last item means the page cannot scroll further down.
-      if (atEdge || notification.overscroll > 0) showBar();
-    }
-    return false;
+  /// Opens the Community map on its Facilities tab with the Philippine Red
+  /// Cross chapter selected, mirroring [_openDriveMap]. The chapter pin is
+  /// read from the shared facility list so the map and the card cannot drift
+  /// apart.
+  void _openChapterMap() {
+    final chapter = digosFacilityPins.firstWhere(
+      (pin) => pin.kind == 'chapter',
+      orElse: () => digosFacilityPins.first,
+    );
+    setState(() {
+      _facilityFocusName = chapter.name;
+      _facilityFocusToken++;
+      _pages[2] = _buildPage(2);
+    });
+    _select(2);
   }
 
   void _pushStandalone(int index) {
@@ -303,14 +308,13 @@ class _DonorShellState extends State<DonorShell> {
   /// Pushes a page that is not a rail destination — the account menu's
   /// Profile, Settings and About & Help entries live here.
   void _pushPage(String title, Widget page) {
+    dismissTip();
+    revealNavigation();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => Scaffold(
           appBar: AppBar(title: Text(title), leading: const BackButton()),
-          body: DecoratedBox(
-            decoration: BoxDecoration(gradient: TabangGradients.page(context)),
-            child: page,
-          ),
+          body: TabangAnimatedBackground(intensity: 0.85, child: page),
         ),
       ),
     );
@@ -332,6 +336,13 @@ class _DonorShellState extends State<DonorShell> {
           setState(() => _pinned = value);
           widget.onRailPinnedChanged?.call(value);
         },
+        bottomBarPinned: navPinned,
+        bottomBarPinnedListenable: navPinnedListenable,
+        onBottomBarPinnedChanged: (value) {
+          if (value != navPinned) toggleNavPin();
+        },
+        textScale: widget.textScale,
+        onTextScaleChanged: widget.onTextScaleChanged,
       ),
     );
   }
@@ -339,8 +350,17 @@ class _DonorShellState extends State<DonorShell> {
   void _openHelp() {
     _pushPage(
       'About & Help',
-      AboutHelpPage(onOpenMessages: _openMessagesFromPushedPage),
+      AboutHelpPage(
+        onOpenMessages: _openMessagesFromPushedPage,
+        onReplayTutorials: _replayTutorialsFromPushedPage,
+      ),
     );
+  }
+
+  /// Opens the owner-only notification inbox. The bell in the phone header and
+  /// the sidebar both call this, so it is reachable from every tab.
+  void _openNotifications() {
+    _pushPage('Notifications', UserNotificationsPage(user: widget.user));
   }
 
   /// About & Help is pushed *above* the shell, so re-selecting a rail entry only
@@ -352,14 +372,35 @@ class _DonorShellState extends State<DonorShell> {
     _select(4);
   }
 
+  /// "Open welcome guide" → "Start exploring" in About & Help: pop back to the
+  /// shell, turn the tab tips back on and land on Home, where the pointing
+  /// tutorial for Home appears straight away. Every other tab shows its tip
+  /// again on its next first visit.
+  void _replayTutorialsFromPushedPage() {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _replayTutorials();
+  }
+
+  void _replayTutorials() {
+    final user = _repo.userById(widget.user.id) ?? widget.user;
+    _repo.resetTabTours(user.id);
+    _select(0);
+  }
+
   Widget _buildPage(int index) {
     switch (index) {
       case 0:
-        return DiscoverPage(user: widget.user, onNavigate: _select);
+        return DiscoverPage(
+          user: widget.user,
+          onNavigate: _select,
+          onOpenHelp: _openHelp,
+          onOpenDriveMap: _openDriveMap,
+        );
       case 1:
         return BloodBankPage(
           user: widget.user,
           onOpenMap: () => _select(2),
+          onOpenChapterMap: _openChapterMap,
           onOpenRequests: () => _select(3),
         );
       case 2:
@@ -369,6 +410,10 @@ class _DonorShellState extends State<DonorShell> {
           onOpenChat: () => _select(4),
           onOpenDiscover: () => _select(0),
           onOpenBloodBank: () => _select(1),
+          focusDriveId: _driveFocusId,
+          focusDriveToken: _driveFocusToken,
+          focusFacilityName: _facilityFocusName,
+          focusFacilityToken: _facilityFocusToken,
         );
       case 3:
         return RequestsPage(
@@ -386,7 +431,12 @@ class _DonorShellState extends State<DonorShell> {
           onOpenMessages: () => _select(4),
         );
       default:
-        return DiscoverPage(user: widget.user, onNavigate: _select);
+        return DiscoverPage(
+          user: widget.user,
+          onNavigate: _select,
+          onOpenHelp: _openHelp,
+          onOpenDriveMap: _openDriveMap,
+        );
     }
   }
 
@@ -397,47 +447,35 @@ class _DonorShellState extends State<DonorShell> {
     // only appears when there is room for its labels plus a usable content
     // column; hover-open and pinning remain for desktop.
     final compact = width < TabangBreakpoints.navigationRail;
-    final wide = !compact;
-    // `railExpanded` is the width target; `showLabels` waits for the slide to
-    // finish before labels are built. Slim rails keep the rail collapsed and
-    // ignore hover; the pin exits slim instead of being hidden.
-    final slim = widget.compactNav;
-    final railExpanded = wide && !slim && (_pinned || _hovering);
-    final showLabels = railExpanded && _railSettled;
     final unreadMessages = _repoUnreadCount;
     final newIndices = _newIndices;
 
     final content = IndexedStack(
       index: _index,
-      children: List<Widget>.generate(
-        _destinations.length,
-        (i) => _pages[i] ?? const SizedBox.shrink(),
-      ),
+      children: List<Widget>.generate(_destinations.length, (i) {
+        final page = _pages[i] ?? const SizedBox.shrink();
+        return compact ? watchPage(i, page) : page;
+      }),
     );
 
     if (compact) {
       return Scaffold(
-        body: DecoratedBox(
-          decoration: BoxDecoration(gradient: TabangGradients.page(context)),
+        body: TabangAnimatedBackground(
           child: SafeArea(
             child: Column(
               children: [
                 _PhoneHeader(
                   user: widget.user,
                   unreadMessages: unreadMessages,
-                  navPinned: _navPinned,
-                  onToggleNavPin: _toggleNavPin,
+                  navPinned: navPinned,
+                  onToggleNavPin: toggleNavPin,
                   onOpenProfile: _openProfile,
                   onOpenSettings: _openSettings,
                   onOpenHelp: _openHelp,
+                  onOpenNotifications: _openNotifications,
                   onOpenChat: () => _select(4),
                 ),
-                Expanded(
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: _handleScrollNotification,
-                    child: content,
-                  ),
-                ),
+                Expanded(child: content),
                 // The bar slides down while the page scrolls toward its end
                 // and returns on scroll up. It scrolls horizontally when the
                 // labels need more room than the phone has.
@@ -446,70 +484,78 @@ class _DonorShellState extends State<DonorShell> {
                     key: const ValueKey('phoneNavigationBar'),
                     duration: const Duration(milliseconds: 220),
                     curve: Curves.easeOutCubic,
-                    height: _navHidden && !_navPinned ? 0 : 80,
+                    height: navHidden && !navPinned ? 0 : 80,
                     child: OverflowBox(
                       alignment: Alignment.topCenter,
                       minHeight: 80,
                       maxHeight: 80,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          // 84 px keeps a full label readable; a narrow phone
-                          // scrolls the bar instead of squeezing every name.
-                          final minBarWidth = _phoneIndices.length * 84.0;
-                          final barWidth = constraints.maxWidth < minBarWidth
-                              ? minBarWidth
-                              : constraints.maxWidth;
-                          final bar = SingleChildScrollView(
-                            controller: _navScroll,
-                            scrollDirection: Axis.horizontal,
-                            child: SizedBox(
-                              width: barWidth,
-                              height: 80,
-                              child: NavigationBar(
+                      child: AnimatedSlide(
+                        offset: navHidden && !navPinned
+                            ? const Offset(0, 1)
+                            : Offset.zero,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            // 84 px keeps a full label readable; a narrow phone
+                            // scrolls the bar instead of squeezing every name.
+                            final minBarWidth = _phoneIndices.length * 84.0;
+                            final barWidth = constraints.maxWidth < minBarWidth
+                                ? minBarWidth
+                                : constraints.maxWidth;
+                            final bar = SingleChildScrollView(
+                              controller: navScroll,
+                              scrollDirection: Axis.horizontal,
+                              child: SizedBox(
+                                key: navBarKey,
+                                width: barWidth,
                                 height: 80,
-                                labelBehavior: widget.compactNav
-                                    ? NavigationDestinationLabelBehavior
-                                          .alwaysHide
-                                    : NavigationDestinationLabelBehavior
-                                          .alwaysShow,
-                                selectedIndex: _phoneIndices.contains(_index)
-                                    ? _phoneIndices.indexOf(_index)
-                                    : 0,
-                                onDestinationSelected: (slot) =>
-                                    _select(_phoneIndices[slot]),
-                                destinations: [
-                                  for (final index in _phoneIndices)
-                                    NavigationDestination(
-                                      icon: _destinationIcon(
-                                        index,
-                                        active: false,
-                                        unreadMessages: unreadMessages,
-                                        newIndices: newIndices,
+                                child: NavigationBar(
+                                  height: 80,
+                                  labelBehavior: widget.compactNav
+                                      ? NavigationDestinationLabelBehavior
+                                            .alwaysHide
+                                      : NavigationDestinationLabelBehavior
+                                            .alwaysShow,
+                                  selectedIndex: _phoneIndices.contains(_index)
+                                      ? _phoneIndices.indexOf(_index)
+                                      : 0,
+                                  onDestinationSelected: (slot) =>
+                                      _select(_phoneIndices[slot]),
+                                  destinations: [
+                                    for (final index in _phoneIndices)
+                                      NavigationDestination(
+                                        icon: _destinationIcon(
+                                          index,
+                                          active: false,
+                                          unreadMessages: unreadMessages,
+                                          newIndices: newIndices,
+                                        ),
+                                        selectedIcon: _destinationIcon(
+                                          index,
+                                          active: true,
+                                          unreadMessages: unreadMessages,
+                                          newIndices: newIndices,
+                                        ),
+                                        label: _destinations[index].label,
+                                        tooltip: _destinations[index].label,
                                       ),
-                                      selectedIcon: _destinationIcon(
-                                        index,
-                                        active: true,
-                                        unreadMessages: unreadMessages,
-                                        newIndices: newIndices,
-                                      ),
-                                      label: _destinations[index].label,
-                                      tooltip: _destinations[index].label,
-                                    ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          );
-                          if (barWidth <= constraints.maxWidth) return bar;
-                          return Scrollbar(
-                            key: const ValueKey('donorPhoneNavScrollbar'),
-                            controller: _navScroll,
-                            thumbVisibility: true,
-                            scrollbarOrientation: ScrollbarOrientation.top,
-                            thickness: 3,
-                            radius: const Radius.circular(3),
-                            child: bar,
-                          );
-                        },
+                            );
+                            if (barWidth <= constraints.maxWidth) return bar;
+                            return Scrollbar(
+                              key: const ValueKey('donorPhoneNavScrollbar'),
+                              controller: navScroll,
+                              thumbVisibility: true,
+                              scrollbarOrientation: ScrollbarOrientation.top,
+                              thickness: 3,
+                              radius: const Radius.circular(3),
+                              child: bar,
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -522,70 +568,39 @@ class _DonorShellState extends State<DonorShell> {
     }
 
     return Scaffold(
-      body: DecoratedBox(
-        decoration: BoxDecoration(gradient: TabangGradients.page(context)),
+      body: TabangAnimatedBackground(
         child: SafeArea(
-          child: Row(
-            children: [
-              MouseRegion(
-                onEnter: wide && !slim
-                    ? (_) => setState(() => _hovering = true)
-                    : null,
-                onExit: wide && !slim
-                    ? (_) => setState(() {
-                        _hovering = false;
-                        // Collapse: drop the labels first, then slide in.
-                        if (!_pinned) _railSettled = false;
-                      })
-                    : null,
-                child: _Sidebar(
-                  user: widget.user,
-                  unreadMessages: unreadMessages,
-                  newIndices: newIndices,
-                  destinations: _destinations,
-                  selectedIndex: _index,
-                  railExpanded: railExpanded,
-                  expanded: showLabels,
-                  wide: wide,
-                  showPinControl: wide,
-                  pinned: _pinned,
-                  onSlideEnd: () {
-                    if (!mounted) return;
-                    if (_railSettled != railExpanded) {
-                      setState(() => _railSettled = railExpanded);
-                    }
-                  },
-                  onSelect: _select,
-                  onOpenProfile: _openProfile,
-                  onOpenSettings: _openSettings,
-                  onOpenHelp: _openHelp,
-                  onTogglePin: () {
-                    final wasSlim = widget.compactNav;
-                    setState(() {
-                      // If pinning does not change the rail's width (for
-                      // example while it is already open because of hover),
-                      // no slide animation runs and onSlideEnd never fires —
-                      // so the labels must not be hidden in that case.
-                      final wasExpanded =
-                          wide && !wasSlim && (_pinned || _hovering);
-                      _pinned = !_pinned;
-                      final willExpand =
-                          wide && !wasSlim && (_pinned || _hovering);
-                      _railSettled = willExpand == wasExpanded;
-                    });
-                    widget.onRailPinnedChanged?.call(_pinned);
-                    // Pinning while slim rails are on exits slim, which is
-                    // what makes the pin visibly reopen the full sidebar.
-                    if (_pinned && wasSlim) {
-                      widget.onCompactNavChanged?.call(false);
-                      setState(() => _railSettled = false);
-                    }
-                  },
-                  onToggleExpand: null,
-                ),
-              ),
-              Expanded(child: content),
-            ],
+          child: ShellRailLayout(
+            pinned: _pinned,
+            slim: widget.compactNav,
+            collapsedWidth: _kRailCollapsedWidth,
+            expandedWidth: _kRailExpandedWidth,
+            color: context.surface,
+            onSlideEnd: refreshTipPosition,
+            railBuilder: (progress, onPopoverChanged) => _Sidebar(
+              user: widget.user,
+              itemKeys: sidebarItemKeys,
+              unreadMessages: unreadMessages,
+              newIndices: newIndices,
+              destinations: _destinations,
+              selectedIndex: _index,
+              progress: progress,
+              pinned: _pinned,
+              onSelect: _select,
+              onOpenProfile: _openProfile,
+              onOpenSettings: _openSettings,
+              onOpenHelp: _openHelp,
+              onOpenNotifications: _openNotifications,
+              onNotificationsPopoverChanged: onPopoverChanged,
+              onTogglePin: () {
+                setState(() => _pinned = !_pinned);
+                widget.onRailPinnedChanged?.call(_pinned);
+                if (_pinned && widget.compactNav) {
+                  widget.onCompactNavChanged?.call(false);
+                }
+              },
+            ),
+            child: content,
           ),
         ),
       ),
@@ -606,10 +621,13 @@ class _Destination {
 
 /// Small unread counter used by the rail, phone header and bottom bar.
 class _UnreadBadge extends StatelessWidget {
-  const _UnreadBadge({required this.count, required this.child});
+  const _UnreadBadge({required this.count, this.child});
 
   final int count;
-  final Widget child;
+
+  /// Optional icon to badge. Without one it is only a marker the rail reads
+  /// while it builds the shared destination row.
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
@@ -624,23 +642,24 @@ class _UnreadBadge extends StatelessWidget {
           color: Colors.white,
         ),
       ),
-      child: child,
+      child: child ?? const SizedBox.shrink(),
     );
   }
 }
 
 /// A small dot marking a destination with unseen activity.
 class _NewDot extends StatelessWidget {
-  const _NewDot({required this.child});
+  const _NewDot({this.child});
 
-  final Widget child;
+  /// Optional icon to badge, as with [_UnreadBadge].
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     return Badge(
       smallSize: 7,
       backgroundColor: TabangColors.crimson,
-      child: child,
+      child: child ?? const SizedBox.shrink(),
     );
   }
 }
@@ -657,6 +676,7 @@ class _PhoneHeader extends StatelessWidget {
     required this.onOpenProfile,
     required this.onOpenSettings,
     required this.onOpenHelp,
+    required this.onOpenNotifications,
     required this.onOpenChat,
   });
 
@@ -667,6 +687,7 @@ class _PhoneHeader extends StatelessWidget {
   final VoidCallback onOpenProfile;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenHelp;
+  final VoidCallback onOpenNotifications;
   final VoidCallback onOpenChat;
 
   @override
@@ -717,16 +738,22 @@ class _PhoneHeader extends StatelessWidget {
                     '${user.alias} · ${user.role.label}',
                     maxLines: 1,
                     softWrap: false,
-                    style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                    style: TextStyle(fontSize: 12.5, color: context.textMuted),
                   ),
                 ),
               ],
             ),
           ),
-          // The header keeps one control: the account menu. The pin, the
-          // Messages shortcut and the Help shortcut moved into it, so the bar
-          // is the identity plus a single tap target.
+          // The bell sits beside the avatar so notifications are one tap away
+          // from every tab, including Home. It carries the unread count; the
+          // inbox itself lives on a pushed page so opening it never changes
+          // which tab the reader was on.
+          NotificationBellButton(user: user, onOpen: onOpenNotifications),
+          const SizedBox(width: TabangSpace.md),
+          // The account menu holds Profile, Settings, About & Help, the pin
+          // and Sign out, so the header stays the identity plus two taps.
           PopupMenuButton<String>(
+            key: const ValueKey('accountMenuButton'),
             tooltip: 'Account',
             position: PopupMenuPosition.under,
             onSelected: (value) async {
@@ -753,19 +780,16 @@ class _PhoneHeader extends StatelessWidget {
             },
             itemBuilder: (context) =>
                 accountMenuItems(context, user, navPinned: navPinned),
-            child: Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: ClipOval(
-                child: SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: TabangPhoto(
-                    user.photoAsset,
-                    semanticLabel: '${user.alias} profile illustration',
-                    creditLabel: user.alias,
-                    fallbackIcon: Icons.person_outline,
-                    fallbackIconSize: 16,
-                  ),
+            child: ClipOval(
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: TabangPhoto(
+                  user.photoAsset,
+                  semanticLabel: '${user.alias} profile illustration',
+                  creditLabel: user.alias,
+                  fallbackIcon: Icons.person_outline,
+                  fallbackIconSize: 16,
                 ),
               ),
             ),
@@ -776,28 +800,34 @@ class _PhoneHeader extends StatelessWidget {
   }
 }
 
+/// Widths the side rail moves between: the labelled rail and the icon rail.
+const double _kRailExpandedWidth = 236;
+const double _kRailCollapsedWidth = 74;
+
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
     required this.user,
+    required this.itemKeys,
     required this.unreadMessages,
     required this.newIndices,
     required this.destinations,
     required this.selectedIndex,
-    required this.railExpanded,
-    required this.expanded,
-    required this.wide,
-    required this.showPinControl,
+    required this.progress,
     required this.pinned,
-    required this.onSlideEnd,
     required this.onSelect,
     required this.onOpenProfile,
     required this.onOpenSettings,
     required this.onOpenHelp,
+    required this.onOpenNotifications,
+    required this.onNotificationsPopoverChanged,
     required this.onTogglePin,
-    required this.onToggleExpand,
   });
 
   final AppUser user;
+
+  /// One anchor key per destination, used to point the first-visit tip at the
+  /// matching rail item.
+  final List<GlobalKey> itemKeys;
   final int unreadMessages;
   final Set<int> newIndices;
   final List<_Destination> destinations;
@@ -807,152 +837,156 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onOpenProfile;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenHelp;
+  final VoidCallback onOpenNotifications;
 
-  /// Width target of the slide animation.
-  final bool railExpanded;
+  /// Tells the shell when the rail bell's popover opens or closes so an
+  /// unpinned rail stays expanded beneath it.
+  final ValueChanged<bool> onNotificationsPopoverChanged;
 
-  /// Whether the wide labels should be laid out — true only after the slide
-  /// finishes, which is what keeps text out of the squeezed mid-animation
-  /// state.
-  final bool expanded;
-  final bool wide;
-
-  /// Pin control for the wide rail. Pressing it exits slim rails, so the
-  /// full labelled rail can always be reopened from the collapsed state.
-  final bool showPinControl;
+  /// `0` is the slim icon rail, `1` the fully labelled rail. Labels are
+  /// revealed from this value, so rows never switch to a smaller layout.
+  final double progress;
   final bool pinned;
-  final VoidCallback onSlideEnd;
   final ValueChanged<int> onSelect;
   final VoidCallback onTogglePin;
-  final VoidCallback? onToggleExpand;
+
+  static const RailMetrics _metrics = RailMetrics(
+    collapsedWidth: _kRailCollapsedWidth,
+    expandedWidth: _kRailExpandedWidth,
+    iconSize: 21,
+    rowVerticalPadding: 11,
+    labelGap: TabangSpace.sm,
+  );
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 190),
-      curve: Curves.easeOutCubic,
-      width: railExpanded ? 236 : 74,
-      onEnd: onSlideEnd,
-      decoration: BoxDecoration(
-        color: context.surface,
-        border: Border(right: BorderSide(color: context.border)),
-      ),
-      child: Column(
-        children: [
-          _buildBrand(context),
-          // The pin is the only way back from an unpinned, collapsed rail.
-          // It used to live inside the expanded brand row, so collapsing the
-          // rail removed the control that could pin it open again. Keep a
-          // compact copy under the logo whenever the labels are hidden.
-          if (!expanded && wide && showPinControl)
-            IconButton(
-              tooltip: pinned ? 'Unpin sidebar' : 'Pin sidebar',
-              visualDensity: VisualDensity.compact,
-              icon: Icon(
-                pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                size: 16,
-                color: pinned ? TabangColors.crimson : context.textMuted,
-              ),
-              onPressed: onTogglePin,
+    return Column(
+      children: [
+        _buildBrand(context),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(
+              horizontal: RailMetrics.listPadding,
+              vertical: TabangSpace.xs,
             ),
-          const SizedBox(height: TabangSpace.xs),
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.sm,
-                vertical: TabangSpace.xs,
-              ),
-              itemCount: destinations.length,
-              itemBuilder: (context, i) => _buildItem(context, i),
-            ),
+            itemCount: destinations.length,
+            itemBuilder: (context, i) => _buildItem(context, i),
           ),
-          _buildQuickLinks(context),
-          _buildProfile(context),
-        ],
-      ),
+        ),
+        // Notifications live above the profile card rather than inside the
+        // account menu: the bell stays visible with its count in both states.
+        Padding(
+          padding: const EdgeInsets.only(bottom: TabangSpace.xs),
+          child: NotificationBellButton(
+            user: user,
+            onOpen: onOpenNotifications,
+            expanded: progress > 0,
+            progress: progress,
+            metrics: _metrics,
+            onPopoverVisibilityChanged: onNotificationsPopoverChanged,
+          ),
+        ),
+        _buildProfile(context),
+      ],
     );
   }
 
+  /// Brand stays one 44 px row in both states. The pin appears only with the
+  /// expanded rail (inline beside the wordmark), so the slim rail has no extra
+  /// control row and the destinations never move vertically when it opens.
   Widget _buildBrand(BuildContext context) {
+    final p = progress.clamp(0.0, 1.0);
+    const logoSize = 44.0;
+    const pinSize = 32.0;
+    const left = _kRailCollapsedWidth / 2 - logoSize / 2;
+    const wordWidth =
+        _kRailExpandedWidth -
+        left -
+        logoSize -
+        kTabangWordmarkGap -
+        pinSize -
+        TabangSpace.sm -
+        TabangSpace.xs;
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        expanded ? TabangSpace.md : 0,
-        TabangSpace.md,
-        expanded ? TabangSpace.xs : 0,
-        TabangSpace.sm,
+      padding: const EdgeInsets.only(
+        top: TabangSpace.md,
+        bottom: TabangSpace.sm,
       ),
-      child: Row(
-        // The logo centres in the collapsed rail instead of hugging the left
-        // edge, matching the centred icons below it.
-        mainAxisAlignment: expanded
-            ? MainAxisAlignment.start
-            : MainAxisAlignment.center,
-        children: [
-          // 44 matches the phone header's weight. The mark is transparent, so
-          // no white plate is drawn in either theme.
-          const TabangLogo(size: 44),
-          if (expanded) ...[
-            const SizedBox(width: kTabangWordmarkGap),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'TABANG',
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
-                      color: context.textColor,
+      child: SizedBox(
+        // The two wordmark lines need 40 px; the 44 px mark is centred in the
+        // same row in both rail states.
+        height: 44,
+        child: Stack(
+          alignment: Alignment.centerLeft,
+          children: [
+            const Positioned(left: left, child: TabangLogo(size: 44)),
+            if (p > 0)
+              Positioned(
+                left: left + logoSize + kTabangWordmarkGap,
+                top: 0,
+                bottom: 0,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: railReveal(
+                    progress: p,
+                    width: wordWidth,
+                    height: logoSize,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'TABANG',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.2,
+                            color: context.textColor,
+                          ),
+                        ),
+                        Text(
+                          'Digos City',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: context.textMuted,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  Text(
-                    'Digos City',
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                ),
+              ),
+            if (p > 0)
+              Positioned(
+                right: TabangSpace.xs,
+                child: Opacity(
+                  opacity: railLabelOpacity(p),
+                  child: IconButton(
+                    tooltip: pinned ? 'Unpin sidebar' : 'Pin sidebar',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: pinSize,
+                      height: pinSize,
+                    ),
+                    icon: Icon(
+                      pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                      size: 17,
+                      color: pinned ? TabangColors.crimson : context.textMuted,
+                    ),
+                    onPressed: onTogglePin,
                   ),
-                ],
-              ),
-            ),
-            if (wide && showPinControl)
-              IconButton(
-                tooltip: pinned ? 'Unpin sidebar' : 'Pin sidebar',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                  size: 16,
-                  color: pinned ? TabangColors.crimson : context.textMuted,
                 ),
-                onPressed: onTogglePin,
-              )
-            else if (onToggleExpand != null)
-              IconButton(
-                tooltip: 'Collapse navigation',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  Icons.chevron_left,
-                  size: 18,
-                  color: context.textMuted,
-                ),
-                onPressed: onToggleExpand,
               ),
-          ] else if (!wide && onToggleExpand != null)
-            IconButton(
-              tooltip: 'Expand navigation',
-              visualDensity: VisualDensity.compact,
-              icon: Icon(
-                Icons.chevron_right,
-                size: 18,
-                color: context.textMuted,
-              ),
-              onPressed: onToggleExpand,
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -961,118 +995,48 @@ class _Sidebar extends StatelessWidget {
     final destination = destinations[index];
     final selected = index == selectedIndex;
     final primary = Theme.of(context).colorScheme.primary;
-    final foreground = selected ? primary : context.textMuted;
-    final iconSize = expanded ? 19.0 : 21.0;
-    final icon = Icon(
-      selected ? destination.activeIcon : destination.icon,
-      size: iconSize,
-      color: foreground,
-    );
-    final decoratedIcon = index == 4
-        ? _UnreadBadge(count: unreadMessages, child: icon)
-        : (newIndices.contains(index) ? _NewDot(child: icon) : icon);
-
-    final item = Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
-        color: selected
-            ? (context.isDark
-                  ? const Color(0xFF4A1C18)
-                  : TabangColors.crimsonSoft)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(TabangRadius.sm),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(TabangRadius.sm),
-          onTap: () => onSelect(index),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: expanded ? TabangSpace.md : 0,
-              vertical: expanded ? 10 : 11,
-            ),
-            // Collapsed rail: just the icon, dead-centre in its pill. The
-            // accent bar belongs to the labelled layout — leaving it in at
-            // 74 px pushed the icon off-centre and drew a stray red sliver.
-            child: expanded
-                ? Row(
-                    children: [
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        width: 3,
-                        height: 20,
-                        margin: const EdgeInsets.only(right: 10),
-                        decoration: BoxDecoration(
-                          color: selected ? primary : Colors.transparent,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                      decoratedIcon,
-                      const SizedBox(width: TabangSpace.sm),
-                      Expanded(
-                        child: Text(
-                          destination.label,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: selected ? primary : context.textColor,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  )
-                : Center(child: decoratedIcon),
-          ),
+    final icon = index == 4
+        ? _UnreadBadge(count: unreadMessages)
+        : (newIndices.contains(index) ? const _NewDot() : null);
+    return RailNavItem(
+      anchorKey: itemKeys[index],
+      metrics: _metrics,
+      progress: progress,
+      label: destination.label,
+      icon: selected ? destination.activeIcon : destination.icon,
+      selected: selected,
+      selectedFill: context.isDark
+          ? const Color(0xFF4A1C18)
+          : TabangColors.crimsonSoft,
+      selectedForeground: primary,
+      foreground: context.textMuted,
+      labelColor: selected ? primary : context.textColor,
+      accent: primary,
+      labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      selectedLabelStyle: const TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w700,
+      ),
+      onTap: () => onSelect(index),
+      decorateIcon: switch (icon) {
+        _UnreadBadge(:final count) => (child) => _UnreadBadge(
+          count: count,
+          child: child,
         ),
-      ),
-    );
-    return expanded ? item : Tooltip(message: destination.label, child: item);
-  }
-
-  Widget _buildQuickLinks(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: TabangSpace.sm),
-      child: Column(
-        children: [
-          if (expanded)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(TabangSpace.sm),
-              decoration: BoxDecoration(
-                gradient: TabangGradients.forContext(context),
-                borderRadius: BorderRadius.circular(TabangRadius.sm),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.tips_and_updates_outlined,
-                    size: 16,
-                    color: TabangColors.crimson,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Need a guide? Open About & Help.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.4,
-                        color: context.textMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          const SizedBox(height: TabangSpace.sm),
-        ],
-      ),
+        _NewDot() => (child) => _NewDot(child: child),
+        _ => null,
+      },
     );
   }
 
   Widget _buildProfile(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.all(TabangSpace.sm),
+      padding: const EdgeInsets.fromLTRB(
+        RailMetrics.listPadding,
+        0,
+        RailMetrics.listPadding,
+        TabangSpace.sm,
+      ),
       child: PopupMenuButton<String>(
         tooltip: 'Account',
         position: PopupMenuPosition.under,
@@ -1100,62 +1064,27 @@ class _Sidebar extends StatelessWidget {
         child: Material(
           color: context.surfaceAlt,
           borderRadius: BorderRadius.circular(TabangRadius.sm),
-          child: Padding(
-            padding: const EdgeInsets.all(TabangSpace.sm),
-            child: Row(
-              mainAxisAlignment: expanded
-                  ? MainAxisAlignment.start
-                  : MainAxisAlignment.center,
-              children: [
-                ClipOval(
-                  child: SizedBox(
-                    width: 32,
-                    height: 32,
-                    child: TabangPhoto(
-                      user.photoAsset,
-                      semanticLabel: '${user.alias} profile illustration',
-                      creditLabel: user.alias,
-                      fallbackIcon: Icons.person_outline,
-                      fallbackIconSize: 16,
-                    ),
-                  ),
-                ),
-                if (expanded) ...[
-                  const SizedBox(width: TabangSpace.sm),
-                  // Desktop rail: the alias and the position get their own
-                  // lines. On one scaled line the longer role labels
-                  // ("Recipient / Patient Representative") shrank to a cramped
-                  // whisper; stacked, both stay at full size.
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          user.alias,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: context.textColor,
-                          ),
-                        ),
-                        Text(
-                          user.role.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: context.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+          child: RailProfileBody(
+            metrics: _metrics,
+            progress: progress,
+            avatarSize: 32,
+            avatar: ClipOval(
+              child: TabangPhoto(
+                user.photoAsset,
+                semanticLabel: '${user.alias} profile illustration',
+                creditLabel: user.alias,
+                fallbackIcon: Icons.person_outline,
+                fallbackIconSize: 16,
+              ),
             ),
+            title: user.alias,
+            subtitle: user.role.label,
+            titleStyle: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: context.textColor,
+            ),
+            subtitleStyle: TextStyle(fontSize: 12, color: context.textMuted),
           ),
         ),
       ),
@@ -1217,7 +1146,7 @@ List<PopupMenuEntry<String>> accountMenuItems(
                 Text(
                   user.role.label,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: context.textMuted,
                   ),
@@ -1226,7 +1155,7 @@ List<PopupMenuEntry<String>> accountMenuItems(
                   user.email,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: context.textMuted),
+                  style: TextStyle(fontSize: 12, color: context.textMuted),
                 ),
               ],
             ),
@@ -1284,7 +1213,7 @@ PopupMenuItem<String> _accountItem(
         Text(
           label,
           style: TextStyle(
-            fontSize: 13.5,
+            fontSize: 14,
             fontWeight: FontWeight.w600,
             color: color,
           ),

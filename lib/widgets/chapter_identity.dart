@@ -128,7 +128,7 @@ Future<void> showChapterIdentityDialog(BuildContext context) {
               'This thread is the official channel of the chapter that runs '
               'TABANG. Donor registrations, document requests and feedback all '
               'land here. Messages are answered during office hours (Mon–Sat, '
-              '8:00 AM – 5:00 PM). Staff identities stay private; only the '
+              '8:00 AM – 5:00 PM). Staff identities stay private. Only the '
               'organization is shown.',
               style: TextStyle(
                 fontSize: 12.5,

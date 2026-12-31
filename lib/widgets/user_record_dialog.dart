@@ -6,6 +6,7 @@ import '../core/repository.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'photo.dart';
+import 'print_actions.dart';
 
 /// Read-only identity card for an account mentioned in a queue, request, hold
 /// or chat.
@@ -49,125 +50,144 @@ Future<void> showUserRecordDialog(BuildContext context, AppUser user) {
   return showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: Row(
-        children: [
-          ClipOval(
-            child: SizedBox(
-              width: 38,
-              height: 38,
-              child: TabangPhoto(
-                record.photoAsset,
-                semanticLabel: '${record.alias} profile illustration',
-                creditLabel: record.alias,
-                fallbackIcon: Icons.person_outline,
-                fallbackIconSize: 18,
+      title: SelectionArea(
+        child: Row(
+          children: [
+            ClipOval(
+              child: SizedBox(
+                width: 38,
+                height: 38,
+                child: TabangPhoto(
+                  record.photoAsset,
+                  semanticLabel: '${record.alias} profile illustration',
+                  creditLabel: record.alias,
+                  fallbackIcon: Icons.person_outline,
+                  fallbackIconSize: 18,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: TabangSpace.md),
-          Expanded(
+            const SizedBox(width: TabangSpace.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(record.fullName, style: const TextStyle(fontSize: 15)),
+                  Text(
+                    '${record.alias} · ${record.role.label}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w400,
+                      color: dialogContext.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      content: SelectionArea(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460, maxHeight: 460),
+          child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(record.fullName, style: const TextStyle(fontSize: 15)),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    StatusPill(
+                      record.status.label,
+                      tone: toneForAccount(record.status),
+                      dense: true,
+                    ),
+                    StatusPill(
+                      record.role.label,
+                      tone: Tone.neutral,
+                      dense: true,
+                    ),
+                    if (record.warningCount > 0)
+                      StatusPill(
+                        '${record.warningCount} warning'
+                        '${record.warningCount == 1 ? '' : 's'}',
+                        tone: Tone.warning,
+                        dense: true,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: TabangSpace.md),
+                detail('Email', record.email),
+                detail('Phone', record.phone),
+                detail('Barangay', record.barangay),
+                detail('Registered', formatDate(record.registeredOn)),
+                if (isDonor) ...[
+                  const Divider(height: TabangSpace.xl),
+                  detail('Donor No.', repo.donorNumberFor(record)),
+                  detail(
+                    'Blood type',
+                    record.bloodType?.label ?? 'Not recorded',
+                  ),
+                  detail(
+                    'Birth date',
+                    record.birthDate == null
+                        ? 'Not recorded'
+                        : formatDate(record.birthDate!),
+                  ),
+                  detail(
+                    'Weight',
+                    record.weightKg == null
+                        ? 'Not recorded'
+                        : '${record.weightKg!.toStringAsFixed(0)} kg',
+                  ),
+                  detail('Donations', '${record.totalDonations}'),
+                  detail(
+                    'Last donation',
+                    record.lastDonationDate == null
+                        ? 'None recorded'
+                        : formatDate(record.lastDonationDate!),
+                  ),
+                  detail(
+                    'Blood card',
+                    record.bloodCardVerified ? 'Verified' : 'Not verified',
+                  ),
+                  detail(
+                    'Directory',
+                    record.isAvailable ? 'Visible' : 'Hidden by donor',
+                  ),
+                  detail('Eligibility', eligibility.summary),
+                ],
+                if (record.suspensionReason != null) ...[
+                  const Divider(height: TabangSpace.xl),
+                  detail('Suspension reason', record.suspensionReason!),
+                ],
+                const SizedBox(height: TabangSpace.md),
                 Text(
-                  '${record.alias} · ${record.role.label}',
+                  'Contact details and this record are visible to chapter staff '
+                  'and administrators only.',
                   style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w400,
+                    fontSize: 11,
+                    height: 1.45,
                     color: dialogContext.textMuted,
                   ),
                 ),
               ],
             ),
           ),
-        ],
-      ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 460),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                children: [
-                  StatusPill(
-                    record.status.label,
-                    tone: toneForAccount(record.status),
-                    dense: true,
-                  ),
-                  StatusPill(
-                    record.role.label,
-                    tone: Tone.neutral,
-                    dense: true,
-                  ),
-                  if (record.warningCount > 0)
-                    StatusPill(
-                      '${record.warningCount} warning'
-                      '${record.warningCount == 1 ? '' : 's'}',
-                      tone: Tone.warning,
-                      dense: true,
-                    ),
-                ],
-              ),
-              const SizedBox(height: TabangSpace.md),
-              detail('Email', record.email),
-              detail('Phone', record.phone),
-              detail('Barangay', record.barangay),
-              detail('Registered', formatDate(record.registeredOn)),
-              if (isDonor) ...[
-                const Divider(height: TabangSpace.xl),
-                detail('Blood type', record.bloodType?.label ?? 'Not recorded'),
-                detail(
-                  'Birth date',
-                  record.birthDate == null
-                      ? 'Not recorded'
-                      : formatDate(record.birthDate!),
-                ),
-                detail(
-                  'Weight',
-                  record.weightKg == null
-                      ? 'Not recorded'
-                      : '${record.weightKg!.toStringAsFixed(0)} kg',
-                ),
-                detail('Donations', '${record.totalDonations}'),
-                detail(
-                  'Last donation',
-                  record.lastDonationDate == null
-                      ? 'None recorded'
-                      : formatDate(record.lastDonationDate!),
-                ),
-                detail(
-                  'Blood card',
-                  record.bloodCardVerified ? 'Verified' : 'Not verified',
-                ),
-                detail(
-                  'Directory',
-                  record.isAvailable ? 'Visible' : 'Hidden by donor',
-                ),
-                detail('Eligibility', eligibility.summary),
-              ],
-              if (record.suspensionReason != null) ...[
-                const Divider(height: TabangSpace.xl),
-                detail('Suspension reason', record.suspensionReason!),
-              ],
-              const SizedBox(height: TabangSpace.md),
-              Text(
-                'Contact details and this record are visible to chapter staff '
-                'and administrators only.',
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.45,
-                  color: dialogContext.textMuted,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
+        TextButton.icon(
+          onPressed: () => openMemberProfilePdf(context, record),
+          icon: Icon(
+            memberProfilePdfReady(record)
+                ? Icons.print_outlined
+                : Icons.visibility_outlined,
+            size: 16,
+          ),
+          label: Text(memberProfilePrintLabel(record)),
+        ),
         TextButton(
           onPressed: () => Navigator.pop(dialogContext),
           child: const Text('Close'),

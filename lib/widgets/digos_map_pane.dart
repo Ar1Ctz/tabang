@@ -20,6 +20,7 @@ class DigosMapPane extends StatefulWidget {
     required this.controller,
     required this.donorCounts,
     required this.drives,
+    this.facilities = digosFacilityPins,
     required this.selectedBarangay,
     required this.mapDark,
     required this.onSelectBarangay,
@@ -29,9 +30,12 @@ class DigosMapPane extends StatefulWidget {
     required this.legend,
     required this.compact,
     this.requestCounts,
+    this.heatFilterLabel,
     this.title = 'Digos City Barangay Map',
     this.chips = const [],
     this.selectedSummary,
+    this.selectedFacilityName,
+    this.onClearFacilitySelection,
     this.onClearSelection,
     this.listCollapsed = false,
     this.onToggleList,
@@ -49,7 +53,13 @@ class DigosMapPane extends StatefulWidget {
   /// caller supplies the matching legend.
   final Map<String, int>? requestCounts;
 
+  /// Name of the active heat filter (e.g. a blood type) when the layer is
+  /// narrowed. Zero-match zones stay clear and matched zones are ringed and labelled
+  /// with their count, so the filter is visible on the map itself.
+  final String? heatFilterLabel;
+
   final List<DigosDriveMarker> drives;
+  final List<DigosFacilityPin> facilities;
   final String? selectedBarangay;
 
   /// Title card text over the map.
@@ -57,6 +67,11 @@ class DigosMapPane extends StatefulWidget {
 
   /// Extra explanation shown inside the selected-barangay card.
   final String? selectedSummary;
+
+  /// Facility pin selected on the map. Shown in the map's selection pill when
+  /// no barangay is selected so the highlighted card has a map-side twin.
+  final String? selectedFacilityName;
+  final VoidCallback? onClearFacilitySelection;
 
   final bool mapDark;
   final ValueChanged<String?> onSelectBarangay;
@@ -148,7 +163,9 @@ class _DigosMapPaneState extends State<DigosMapPane> {
   void _fitCity() {
     DigosVectorMap.fitCity(widget.controller);
     ScaffoldMessenger.of(context).showSnackBar(
-      const TabangSnackBar(content: Text('Fitted to the city · all 26 barangays')),
+      const TabangSnackBar(
+        content: Text('Fitted to the city · all 26 barangays'),
+      ),
     );
   }
 
@@ -166,8 +183,11 @@ class _DigosMapPaneState extends State<DigosMapPane> {
                   controller: widget.controller,
                   donorCounts: widget.donorCounts,
                   requestCounts: widget.requestCounts,
+                  heatFilterLabel: widget.heatFilterLabel,
                   drives: widget.drives,
+                  facilities: widget.facilities,
                   selectedBarangay: widget.selectedBarangay,
+                  selectedFacilityName: widget.selectedFacilityName,
                   mapDark: widget.mapDark,
                   onSelectBarangay: widget.onSelectBarangay,
                   onDriveTap: widget.onDriveTap,
@@ -234,65 +254,102 @@ class _DigosMapPaneState extends State<DigosMapPane> {
                             ),
                           ),
                         ),
-                      if (widget.selectedBarangay != null) ...[
+                      if (widget.selectedBarangay != null ||
+                          widget.selectedFacilityName != null) ...[
                         const SizedBox(height: 6),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: SurfaceCard(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.place,
-                                  size: 14,
-                                  color: TabangColors.crimson,
+                        Builder(
+                          builder: (context) {
+                            final showingFacility =
+                                widget.selectedBarangay == null;
+                            final label = showingFacility
+                                ? widget.selectedFacilityName!
+                                : widget.selectedBarangay!;
+                            final summary = showingFacility
+                                ? null
+                                : widget.selectedSummary;
+                            return Align(
+                              alignment: Alignment.centerLeft,
+                              child: SurfaceCard(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
                                 ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    widget.selectedBarangay!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: context.textColor,
-                                    ),
-                                  ),
-                                ),
-                                if (widget.selectedSummary != null) ...[
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    widget.selectedSummary!,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: context.textMuted,
-                                    ),
-                                  ),
-                                ],
-                                const SizedBox(width: 4),
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(20),
-                                  onTap: () {
-                                    widget.onSelectBarangay(null);
-                                    widget.onClearSelection?.call();
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(2),
-                                    child: Icon(
-                                      Icons.close,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      showingFacility
+                                          ? Icons.push_pin_outlined
+                                          : Icons.place,
                                       size: 14,
-                                      color: context.textMuted,
+                                      color: TabangColors.crimson,
                                     ),
-                                  ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                          color: context.textColor,
+                                        ),
+                                      ),
+                                    ),
+                                    if (summary != null) ...[
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        summary,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          color: context.textMuted,
+                                        ),
+                                      ),
+                                    ],
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: showingFacility
+                                          ? 'Clear facility'
+                                          : 'Clear barangay filter',
+                                      child: Material(
+                                        color: context.surfaceAlt,
+                                        shape: CircleBorder(
+                                          side: BorderSide(
+                                            color: context.border,
+                                          ),
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: InkWell(
+                                          key: const ValueKey(
+                                            'clearMapSelection',
+                                          ),
+                                          onTap: () {
+                                            if (showingFacility) {
+                                              widget.onClearFacilitySelection
+                                                  ?.call();
+                                            } else {
+                                              widget.onSelectBarangay(null);
+                                              widget.onClearSelection?.call();
+                                            }
+                                          },
+                                          child: SizedBox(
+                                            width: 28,
+                                            height: 28,
+                                            child: Icon(
+                                              Icons.close_rounded,
+                                              size: 17,
+                                              color: context.textColor,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                          ),
+                              ),
+                            );
+                          },
                         ),
                       ],
                       if (widget.chips.isNotEmpty) ...[
@@ -699,10 +756,7 @@ class DigosLegendPanel extends StatelessWidget {
           const SizedBox(width: 4),
           Text(
             entry.label,
-            style: TextStyle(
-              fontSize: small ? 11 : 11.5,
-              color: context.textMuted,
-            ),
+            style: TextStyle(fontSize: 14, color: context.textMuted),
           ),
         ],
       ),

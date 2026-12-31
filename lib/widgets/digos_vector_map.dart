@@ -37,6 +37,7 @@ class DigosMapColors {
     end: Alignment.bottomRight,
     colors: [Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
   );
+
   /// The dark canvas mirrors the app's warm charcoal surfaces (see
   /// [TabangColors.darkBg]); the earlier blue-navy gradient tinted the whole
   /// dark map blue and read as a different product next to the shell.
@@ -57,7 +58,10 @@ class DigosMapColors {
   static const LinearGradient outsideGradientDark = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [ui.Color.fromARGB(255, 59, 59, 58), ui.Color.fromARGB(255, 24, 23, 23)],
+    colors: [
+      ui.Color.fromARGB(255, 59, 59, 58),
+      ui.Color.fromARGB(255, 24, 23, 23),
+    ],
   );
 
   /// Barangay borders. A deeper terracotta than the old pale rose so the
@@ -167,7 +171,7 @@ class DigosFacilityPin {
 
   final String name;
 
-  /// `chapter` (blood bank) or `hospital`.
+  /// `chapter` (blood bank), `hospital` or `clinic`.
   final String kind;
   final LatLng point;
   final String note;
@@ -182,11 +186,20 @@ class DigosDriveMarker {
     required this.title,
     required this.barangay,
     required this.point,
+    this.highlighted = false,
+    this.onTap,
   });
 
+  /// Opens this exact drive, even when several share the same barangay.
+  final VoidCallback? onTap;
   final String title;
   final String barangay;
   final LatLng point;
+
+  /// Draws this pin larger, ringed and on top of the other drives: the drive
+  /// the reader picked (for example via "Map view" on Home) is the selected
+  /// one on the map.
+  final bool highlighted;
 }
 
 ///
@@ -298,12 +311,15 @@ class DigosVectorMap extends StatefulWidget {
     required this.controller,
     required this.donorCounts,
     required this.drives,
+    this.facilities = digosFacilityPins,
     required this.selectedBarangay,
     required this.mapDark,
     required this.onSelectBarangay,
     required this.onDriveTap,
     required this.onFacilityTap,
     this.requestCounts,
+    this.heatFilterLabel,
+    this.selectedFacilityName,
     this.venuePin,
     this.onMapTap,
     this.onInteractionStart,
@@ -321,10 +337,22 @@ class DigosVectorMap extends StatefulWidget {
   /// caller is responsible for the matching legend.
   final Map<String, int>? requestCounts;
 
+  /// Name of the active heat filter (e.g. blood type `A-`), or null when the
+  /// layer shows everyone. When set, the map stops painting every barangay
+  /// alike: empty zones remain clear, matched zones get a ring and
+  /// their label carries the count, so a filter visibly changes the map.
+  final String? heatFilterLabel;
+
   /// Active drives with their venue coordinates.
   final List<DigosDriveMarker> drives;
+  final List<DigosFacilityPin> facilities;
 
   final String? selectedBarangay;
+
+  /// Facility pin selected from the Facilities list or a hand-off (the Red
+  /// Cross chapter's "Map view"). Drawn larger, ringed and on top of the other
+  /// facility pins.
+  final String? selectedFacilityName;
 
   /// Light or dark *map* style, independent of the app theme.
   final bool mapDark;
@@ -485,8 +513,11 @@ class DigosVectorMap extends StatefulWidget {
   /// Pure and deterministic: the same input always returns the same point, so
   /// a pin does not move while the camera zooms. Facility pins are rebased
   /// first, matching how the marker layer draws them.
-  static LatLng driveMarkerPoint(LatLng point) {
-    for (final pin in digosFacilityPins) {
+  static LatLng driveMarkerPoint(
+    LatLng point, {
+    List<DigosFacilityPin> facilities = digosFacilityPins,
+  }) {
+    for (final pin in facilities) {
       final facility = toMapFrame(pin.point);
       final cosLat = math.cos(point.latitude * math.pi / 180);
       final dLat = point.latitude - facility.latitude;
@@ -499,6 +530,36 @@ class DigosVectorMap extends StatefulWidget {
       }
     }
     return point;
+  }
+
+  /// Use identical positions for rendering and camera focus in both portals.
+  static Iterable<(DigosDriveMarker, LatLng)> drivePositions(
+    List<DigosDriveMarker> drives,
+    List<DigosFacilityPin> facilities,
+  ) sync* {
+    final seen = <String, int>{};
+    for (final drive in drives) {
+      final index = seen.update(
+        drive.barangay,
+        (n) => n + 1,
+        ifAbsent: () => 0,
+      );
+      final point = LatLng(
+        drive.point.latitude + 0.0018 * index,
+        drive.point.longitude + 0.0018 * index,
+      );
+      yield (drive, driveMarkerPoint(point, facilities: facilities));
+    }
+  }
+
+  static LatLng? selectedDrivePoint(
+    List<DigosDriveMarker> drives,
+    List<DigosFacilityPin> facilities,
+  ) {
+    for (final (drive, point) in drivePositions(drives, facilities)) {
+      if (drive.highlighted) return point;
+    }
+    return null;
   }
 
   /// Centroid of a barangay by repository name ("Zone 1"), used by the donor
@@ -579,13 +640,13 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
   late final _ShiftedTileProvider _tileProvider = _ShiftedTileProvider();
 
   int? _hoveredId;
-  double _zoom = 11;
+  double _zoom = 14.4;
 
   /// The distance bar follows the live camera, not the coarser [_zoom] value
   /// used for label and pin sizing. It is a notifier so a pinch or scroll
   /// repaints only the small bar instead of rebuilding every map layer.
   final ValueNotifier<MapScaleBarScale> _scaleNotifier = ValueNotifier(
-    mapScaleBarScale(zoom: 11, latitude: 6.84),
+    mapScaleBarScale(zoom: 14.4, latitude: 6.756),
   );
 
   bool _firstFrameDone = false;
@@ -685,8 +746,9 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
                   child: FlutterMap(
                     mapController: widget.controller,
                     options: MapOptions(
-                      initialCenter: const LatLng(6.80, 125.34),
-                      initialZoom: 11,
+                      initialCenter:
+                          widget.venuePin ?? const LatLng(6.756, 125.352),
+                      initialZoom: 14.4,
                       // Below 10.5 the whole city is barely a hundred pixels wide;
                       // above 18 the raster base has no more detail to show. Both
                       // zoom buttons use the same clamp.
@@ -699,22 +761,7 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
                         ),
                       ),
                       backgroundColor: Colors.transparent,
-                      // The one and only initial framing. flutter_map 8 applies
-                      // this once real constraints exist, so it must not be
-                      // followed by a post-frame `fitCamera` re-fit: a camera
-                      // jump while the first tiles are in flight aborts every
-                      // request and the layer never retries, leaving the base
-                      // blank until the user pans (the old v7 re-fit did
-                      // exactly that).
-                      initialCameraFit: CameraFit.bounds(
-                        // Same framing as the standalone map project, with the
-                        // canvas margin added so the visible inset stays 40 px.
-                        bounds: DigosVectorMap.cityBounds,
-                        padding: const EdgeInsets.all(
-                          40 + DigosVectorMap.baseMapMargin,
-                        ),
-                        maxZoom: 13,
-                      ),
+                      // Start near the city centre. The fit button still frames all 26 barangays.
                       interactionOptions: const InteractionOptions(
                         // No double-tap zoom: its recognizer holds every single
                         // tap in the gesture arena for ~300 ms, which made
@@ -805,8 +852,7 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
                             // fit, but its CDN now serves an "API KEY REQUIRED"
                             // watermark without a key, and openstreetmap.org
                             // tiles are Referer-gated.
-                            urlTemplate:
-                                'https://a.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
+                            urlTemplate: 'https://a.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
                             userAgentPackageName: 'ph.edu.cjc.tabang',
                             maxNativeZoom: 19,
                             // The offset is re-evaluated inside the tile builder so
@@ -895,23 +941,9 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
 
                       // Hospitals and the PRC chapter, above the fills. The
                       // stored points are true OSM coordinates, so they are
-                      // rebased into the nudged map frame first.
-                      MarkerLayer(
-                        markers: [
-                          for (final pin in digosFacilityPins)
-                            Marker(
-                              point: DigosVectorMap.toMapFrame(pin.point),
-                              width: 30 * pinScale,
-                              height: 30 * pinScale,
-                              child: _FacilityPin(
-                                pin: pin,
-                                dark: dark,
-                                onTap: () => widget.onFacilityTap(pin),
-                                scale: pinScale,
-                              ),
-                            ),
-                        ],
-                      ),
+                      // rebased into the nudged map frame first. The selected
+                      // facility is painted last and larger so it stays on top.
+                      MarkerLayer(markers: _facilityMarkers(dark, pinScale)),
 
                       // Barangay names at their representative points; all 26 stay
                       // on the map at every zoom, exactly like the standalone map.
@@ -978,23 +1010,71 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
   List<Marker> _labelMarkers(double labelSize) {
     final camera = _cameraOrNull();
     if (camera == null) return const [];
-    return [
-      for (final feature in _features)
+    final filterActive = widget.heatFilterLabel != null;
+    final requestCounts = widget.requestCounts;
+    final markers = <Marker>[];
+    for (final feature in _features) {
+      final canonical = _canonicalNames[feature.name];
+      final count = requestCounts != null
+          ? (requestCounts[canonical] ?? 0)
+          : (widget.donorCounts[canonical] ?? 0);
+      final selected = widget.selectedBarangay == canonical;
+      // Under a filter every zone stays on the map, but the zones with no
+      // match recede and the matching ones carry their count, so the filter
+      // reads at a glance instead of the city looking unchanged.
+      final matched = !filterActive || count > 0 || selected;
+      final name = _shortName(feature.name);
+      markers.add(
         Marker(
           point: feature.centroid,
-          width: 110,
+          width: filterActive ? 132 : 110,
           height: 34,
           child: IgnorePointer(
             child: Center(
               child: _HaloLabel(
-                text: _shortName(feature.name),
+                text: filterActive && count > 0 ? '$name · $count' : name,
                 fontSize: labelSize,
                 dark: widget.mapDark,
+                dimmed: !matched,
+                emphasized: filterActive && count > 0,
               ),
             ),
           ),
         ),
-    ];
+      );
+    }
+    return markers;
+  }
+
+  /// Facility pins. The selected facility is added last so its larger, ringed
+  /// badge is painted above its neighbours.
+  List<Marker> _facilityMarkers(bool dark, double pinScale) {
+    Marker? selected;
+    final markers = <Marker>[];
+    for (final pin in widget.facilities) {
+      final isSelected = widget.selectedFacilityName == pin.name;
+      final grow = isSelected ? _highlightedPinScale : 1.0;
+      final marker = Marker(
+        key: isSelected ? const ValueKey('highlightedFacilityPin') : null,
+        point: DigosVectorMap.toMapFrame(pin.point),
+        width: 30 * pinScale * grow,
+        height: 30 * pinScale * grow,
+        child: _FacilityPin(
+          pin: pin,
+          dark: dark,
+          highlighted: isSelected,
+          onTap: () => widget.onFacilityTap(pin),
+          scale: pinScale * grow,
+        ),
+      );
+      if (isSelected) {
+        selected = marker;
+      } else {
+        markers.add(marker);
+      }
+    }
+    if (selected != null) markers.add(selected);
+    return markers;
   }
 
   /// Venue-accurate drive pins.
@@ -1008,36 +1088,37 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
   List<Marker> _driveMarkers(bool dark, double pinScale) {
     final driveWidth = 30 * pinScale;
     final driveHeight = 38 * pinScale;
-    final seenPerBarangay = <String, int>{};
-    return [
-      for (final drive in widget.drives)
-        () {
-          final index = seenPerBarangay.update(
-            drive.barangay,
-            (value) => value + 1,
-            ifAbsent: () => 0,
-          );
-          var point = index == 0
-              ? drive.point
-              : LatLng(
-                  drive.point.latitude + 0.0018 * index,
-                  drive.point.longitude + 0.0018 * index,
-                );
-          point = DigosVectorMap.driveMarkerPoint(point);
-          return Marker(
-            point: point,
-            width: driveWidth,
-            height: driveHeight,
-            alignment: Alignment.topCenter,
-            child: _DrivePin(
-              dark: dark,
-              tooltip: '${drive.title} · tap for details',
-              onTap: () => widget.onDriveTap(drive.barangay),
-              scale: pinScale,
-            ),
-          );
-        }(),
-    ];
+    final markers = <Marker>[];
+    // The selected drive is added last so its larger, ringed pin is painted
+    // above the other drives instead of being covered by a neighbour.
+    Marker? selected;
+    for (final (drive, point) in DigosVectorMap.drivePositions(
+      widget.drives,
+      widget.facilities,
+    )) {
+      final grow = drive.highlighted ? _highlightedPinScale : 1.0;
+      final marker = Marker(
+        key: drive.highlighted ? const ValueKey('highlightedDrivePin') : null,
+        point: point,
+        width: driveWidth * grow,
+        height: driveHeight * grow,
+        alignment: Alignment.topCenter,
+        child: _DrivePin(
+          dark: dark,
+          highlighted: drive.highlighted,
+          tooltip: '${drive.title} · tap for details',
+          onTap: drive.onTap ?? () => widget.onDriveTap(drive.barangay),
+          scale: pinScale * grow,
+        ),
+      );
+      if (drive.highlighted) {
+        selected = marker;
+      } else {
+        markers.add(marker);
+      }
+    }
+    if (selected != null) markers.add(selected);
+    return markers;
   }
 
   MapCamera? _cameraOrNull() {
@@ -1093,6 +1174,22 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
           )
         : base;
 
+    // Keep streets visible in non-matching zones. A hover outline still
+    // previews selection even where there are no matching records.
+    final filtered = widget.heatFilterLabel != null;
+    if (filtered && count == 0) {
+      return Polygon(
+        points: feature.ring,
+        color: Colors.transparent,
+        borderColor: hovered
+            ? (dark
+                  ? DigosMapColors.selectionBorderDark
+                  : DigosMapColors.selectionBorder)
+            : Colors.transparent,
+        borderStrokeWidth: hovered ? 2 : 0,
+      );
+    }
+
     // Request fills keep a faint wash even at zero so the amber workload layer
     // reads as "nothing open here" at a glance; the donor ramp lets empty
     // barangays stay close to the streets. Both layers get slightly more
@@ -1103,16 +1200,23 @@ class _DigosVectorMapState extends State<DigosVectorMap> {
               ? (dark ? 0.16 : 0.10)
               : digosHeatOpacity(count, dark: dark) + (dark ? 0.05 : 0.08))
         : digosHeatOpacity(count, dark: dark) + (hovered ? 0.10 : 0);
+    final ring = dark
+        ? Colors.white.withValues(alpha: 0.9)
+        : TabangColors.crimsonDark;
 
     return Polygon(
       points: feature.ring,
       color: fill.withValues(alpha: alpha.clamp(0.0, 0.94).toDouble()),
       borderColor: hovered
-          ? (dark
-                ? Colors.white.withValues(alpha: 0.9)
-                : TabangColors.crimsonDark)
-          : Colors.transparent,
-      borderStrokeWidth: hovered ? 2 : 0,
+          ? ring
+          : (filtered
+                ? (dark
+                      ? (requestCounts == null
+                            ? TabangColors.donorRedOnDark
+                            : TabangColors.requestOrangeOnDark)
+                      : TabangColors.crimsonDark)
+                : Colors.transparent),
+      borderStrokeWidth: hovered ? 3 : (filtered ? 2.4 : 0),
     );
   }
 
@@ -1167,10 +1271,9 @@ class _OutsideCityMaskPainter extends CustomPainter {
     // [DigosVectorMap.outsideCityMaskPath] for why the hole is built with the
     // even-odd fill rule instead of `Path.combine`.
     canvas.drawPath(
-      DigosVectorMap.outsideCityMaskPath(
-        size,
-        [for (final point in cityRing) camera.latLngToScreenOffset(point)],
-      ),
+      DigosVectorMap.outsideCityMaskPath(size, [
+        for (final point in cityRing) camera.latLngToScreenOffset(point),
+      ]),
       Paint()..shader = gradient.createShader(viewport),
     );
   }
@@ -1226,6 +1329,10 @@ class _ShiftedTileProvider extends NetworkTileProvider {
   }
 }
 
+/// How much larger the selected drive's pin — and its canvas, so the halo
+/// ring around the pin head is never clipped — is drawn than the others.
+const double _highlightedPinScale = 1.7;
+
 /// A drop-shaped drive pin sitting on the venue, tappable for details.
 class _DrivePin extends StatelessWidget {
   const _DrivePin({
@@ -1233,12 +1340,16 @@ class _DrivePin extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.scale = 1,
+    this.highlighted = false,
   });
 
   final bool dark;
   final String tooltip;
   final VoidCallback onTap;
   final double scale;
+
+  /// Selected drive: drawn with a halo ring and a slightly larger silhouette.
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
@@ -1252,7 +1363,9 @@ class _DrivePin extends StatelessWidget {
           child: SizedBox(
             width: 28 * scale,
             height: 34 * scale,
-            child: CustomPaint(painter: _DrivePinPainter(color: color)),
+            child: CustomPaint(
+              painter: _DrivePinPainter(color: color, highlighted: highlighted),
+            ),
           ),
         ),
       ),
@@ -1262,17 +1375,44 @@ class _DrivePin extends StatelessWidget {
 
 /// The pin silhouette with a blood drop under it.
 class _DrivePinPainter extends CustomPainter {
-  const _DrivePinPainter({required this.color});
+  const _DrivePinPainter({required this.color, this.highlighted = false});
 
   final Color color;
+  final bool highlighted;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height * 0.36);
-    final radius = size.width * 0.42;
+    // The selected pin is drawn at three quarters of its (larger) canvas,
+    // shifted down so the tip still sits at the bottom edge: the spare room
+    // around the head carries the halo ring. Unselected pins fill the canvas
+    // exactly as before.
+    final w = highlighted ? size.width * 0.74 : size.width;
+    final h = highlighted ? size.height * 0.74 : size.height;
+    final left = (size.width - w) / 2;
+    final top = size.height - h;
+    final center = Offset(left + w / 2, top + h * 0.36);
+    final radius = w * 0.42;
+
+    if (highlighted) {
+      // Soft halo plus a crisp white ring: the selected pin reads as chosen
+      // against both the warm pin colour and any barangay fill beneath it.
+      canvas.drawCircle(
+        center,
+        radius * 1.48,
+        Paint()..color = color.withValues(alpha: 0.26),
+      );
+      canvas.drawCircle(
+        center,
+        radius * 1.24,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.95)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(2.2, radius * 0.17),
+      );
+    }
 
     canvas.drawCircle(
-      center.translate(0, 1.2),
+      center.translate(0, highlighted ? radius * 0.1 : 1.2),
       radius,
       Paint()..color = Colors.black.withValues(alpha: 0.16),
     );
@@ -1312,7 +1452,7 @@ class _DrivePinPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DrivePinPainter oldDelegate) =>
-      oldDelegate.color != color;
+      oldDelegate.color != color || oldDelegate.highlighted != highlighted;
 }
 
 /// Haloed barangay label, mirroring the vector map's text-halo treatment.
@@ -1321,15 +1461,27 @@ class _HaloLabel extends StatelessWidget {
     required this.text,
     required this.fontSize,
     required this.dark,
+    this.dimmed = false,
+    this.emphasized = false,
   });
 
   final String text;
   final double fontSize;
   final bool dark;
 
+  /// Muted name for a zone with no match under the active heat filter.
+  final bool dimmed;
+
+  /// Matched zone under the filter: heavier weight so it reads as the result.
+  final bool emphasized;
+
   @override
   Widget build(BuildContext context) {
-    final halo = dark ? const ui.Color.fromARGB(255, 48, 47, 47) : DigosMapColors.halo;
+    final ink = dark ? DigosMapColors.labelDark : DigosMapColors.label;
+    final halo = dark
+        ? const ui.Color.fromARGB(255, 48, 47, 47)
+        : DigosMapColors.halo;
+    final weight = emphasized ? FontWeight.w800 : FontWeight.w600;
     return Stack(
       alignment: Alignment.center,
       children: [
@@ -1339,12 +1491,12 @@ class _HaloLabel extends StatelessWidget {
           maxLines: 2,
           style: TextStyle(
             fontSize: fontSize,
-            fontWeight: FontWeight.w600,
+            fontWeight: weight,
             height: 1.15,
             foreground: Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = 3
-              ..color = halo,
+              ..color = dimmed ? halo.withValues(alpha: 0.8) : halo,
           ),
         ),
         Text(
@@ -1353,9 +1505,9 @@ class _HaloLabel extends StatelessWidget {
           maxLines: 2,
           style: TextStyle(
             fontSize: fontSize,
-            fontWeight: FontWeight.w600,
+            fontWeight: weight,
             height: 1.15,
-            color: dark ? DigosMapColors.labelDark : DigosMapColors.label,
+            color: dimmed ? ink.withValues(alpha: 0.58) : ink,
           ),
         ),
       ],
@@ -1370,11 +1522,13 @@ class _FacilityPin extends StatelessWidget {
     required this.pin,
     required this.dark,
     required this.onTap,
+    this.highlighted = false,
     this.scale = 1,
   });
 
   final DigosFacilityPin pin;
   final bool dark;
+  final bool highlighted;
   final VoidCallback onTap;
   final double scale;
 
@@ -1384,37 +1538,55 @@ class _FacilityPin extends StatelessWidget {
     final color = dark
         ? (isChapter ? DigosMapColors.chapterDark : DigosMapColors.hospitalDark)
         : (isChapter ? DigosMapColors.chapter : DigosMapColors.hospital);
+    Widget badge = Container(
+      width: 25 * scale,
+      height: 25 * scale,
+      decoration: BoxDecoration(
+        color: highlighted
+            ? color
+            : (dark ? const ui.Color.fromARGB(255, 53, 52, 52) : Colors.white),
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: highlighted && dark ? Colors.white : color,
+          width: (2 * scale).clamp(1.0, 2.8),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: highlighted
+                ? color.withValues(alpha: 0.5)
+                : Colors.black.withValues(alpha: 0.18),
+            blurRadius: highlighted ? 10 * scale : 4,
+            spreadRadius: highlighted ? 1.2 * scale : 0,
+            offset: const Offset(0, 1.5),
+          ),
+        ],
+      ),
+      child: Icon(
+        isChapter ? Icons.bloodtype : Icons.local_hospital,
+        size: 13 * scale,
+        color: highlighted ? Colors.white : color,
+      ),
+    );
+    if (highlighted) {
+      // A soft halo ring around the filled badge, echoing the selected-drive
+      // pin so "selected on map" reads the same for facilities and drives.
+      badge = Container(
+        padding: EdgeInsets.all(2.5 * scale),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: dark
+              ? Colors.white.withValues(alpha: 0.92)
+              : color.withValues(alpha: 0.3),
+        ),
+        child: badge,
+      );
+    }
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: Tooltip(
         message: pin.name,
-        child: Center(
-          child: Container(
-            width: 25 * scale,
-            height: 25 * scale,
-            decoration: BoxDecoration(
-              color: dark ? const ui.Color.fromARGB(255, 53, 52, 52) : Colors.white,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: color,
-                width: (2 * scale).clamp(1.0, 2.6),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.18),
-                  blurRadius: 4,
-                  offset: const Offset(0, 1.5),
-                ),
-              ],
-            ),
-            child: Icon(
-              isChapter ? Icons.bloodtype : Icons.local_hospital,
-              size: 13 * scale,
-              color: color,
-            ),
-          ),
-        ),
+        child: Center(child: badge),
       ),
     );
   }
@@ -1490,8 +1662,11 @@ class _ScaleBar extends StatelessWidget {
       key: const ValueKey('mapScaleBar'),
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
       decoration: BoxDecoration(
-        color: (dark ? const ui.Color.fromARGB(255, 54, 54, 54) : const Color(0xFFFFFFFF))
-            .withValues(alpha: 0.82),
+        color:
+            (dark
+                    ? const ui.Color.fromARGB(255, 54, 54, 54)
+                    : const Color(0xFFFFFFFF))
+                .withValues(alpha: 0.82),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Column(

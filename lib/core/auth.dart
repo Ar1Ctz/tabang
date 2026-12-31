@@ -59,9 +59,7 @@ class AuthResult {
 ///    router reacts to that. There is no path from the login screen to the
 ///    admin dashboard without valid credentials.
 ///
-/// Google OAuth is not wired in this build because it requires a provisioned
-/// OAuth client. [googleOAuthConfigured] reports that honestly so the UI can
-/// say so rather than pretending.
+/// Hosted sign-ins and Google OAuth are handled by AccountApi.
 class AuthService {
   AuthService._();
 
@@ -74,12 +72,28 @@ class AuthService {
 
   static const String _salt = 'tabang::2026';
 
-  /// Whether a Google OAuth client is provisioned for this build.
-  bool get googleOAuthConfigured => false;
-
   String _hash(String password) {
     return sha256.convert(utf8.encode('$_salt|$password')).toString();
   }
+
+  // The server uses this service for shared form validation only.
+  // Its persistent credentials live in the server's separate account store.
+  void clearValidationCache() => _credentials.clear();
+
+  /// Documented demo credentials, shared with the hosted server so the
+  /// sample accounts can be provisioned into the saved (or Supabase-backed)
+  /// account store on first sign-in. Only these synthetic study accounts are
+  /// covered; no real user password ever appears here.
+  static const Map<String, String> demoCredentials = {
+    'juan.delacruz@tabang.app': 'donor1234',
+    'tere.santos@tabang.app': 'donor1234',
+    // Inactive donor: signs in to demonstrate the automatic "away" state.
+    'rafael.mendoza@tabang.app': 'donor1234',
+    'maria.santos@tabang.app': 'recipient1234',
+    'community@tabang.app': 'community1234',
+    'marco.villanueva@tabang.app': 'staff1234',
+    'admin@tabang.app': 'admin1234',
+  };
 
   /// Seed credentials for the demo accounts.
   ///
@@ -88,15 +102,9 @@ class AuthService {
   void bootstrap() {
     if (_credentials.isNotEmpty) return;
 
-    // Demo passwords — documented in README.
-    _credentials['juan.delacruz@tabang.app'] = _hash('donor1234');
-    _credentials['tere.santos@tabang.app'] = _hash('donor1234');
-    // Inactive donor: signs in to demonstrate the automatic "away" state.
-    _credentials['rafael.mendoza@tabang.app'] = _hash('donor1234');
-    _credentials['maria.santos@tabang.app'] = _hash('recipient1234');
-    _credentials['community@tabang.app'] = _hash('community1234');
-    _credentials['marco.villanueva@tabang.app'] = _hash('staff1234');
-    _credentials['admin@tabang.app'] = _hash('admin1234');
+    for (final entry in demoCredentials.entries) {
+      _credentials[entry.key] = _hash(entry.value);
+    }
   }
 
   /// Validate credentials and start a session.
@@ -175,11 +183,38 @@ class AuthService {
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(normalized)) {
       return AuthResult.failure('Enter a valid email address.');
     }
+    final existing = _repo.userByEmail(normalized);
+    if (existing != null) {
+      if (existing.role == UserRole.donor) {
+        return AuthResult.failure(
+          'This email is already registered as a donor. Sign in instead.',
+        );
+      }
+      return AuthResult.failure('An account with that email already exists.');
+    }
     if (_credentials.containsKey(normalized)) {
       return AuthResult.failure('An account with that email already exists.');
     }
+    if (password.isEmpty) {
+      return AuthResult.failure('Enter a password.');
+    }
     if (password.length < 8) {
       return AuthResult.failure('Password must be at least 8 characters.');
+    }
+    // TABANG accounts are for adults. The registration form also flags this
+    // at the date picker, but the rule is enforced here so no route around
+    // the form can create an under-18 account.
+    if (birthDate != null) {
+      final age = _ageOn(birthDate, DateTime.now());
+      if (age < EligibilityEngine.minimumAge) {
+        return AuthResult.failure(
+          'You must be at least ${EligibilityEngine.minimumAge} years old '
+          'to create a TABANG account.',
+        );
+      }
+      if (age > 100) {
+        return AuthResult.failure('Check the birth date you entered.');
+      }
     }
     if (role == UserRole.admin || role == UserRole.staff) {
       return AuthResult.failure(

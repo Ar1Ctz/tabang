@@ -1,17 +1,24 @@
+import '../../core/account_api.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auth.dart';
 import '../../core/eligibility.dart';
 import '../../core/models.dart';
+import '../../core/numeric_input.dart';
 import '../../core/repository.dart';
 import '../../theme.dart';
+import '../../widgets/animated_background.dart';
+import '../../widgets/card_actions.dart';
 import '../../widgets/layout.dart';
 import '../../widgets/common.dart';
 import '../../widgets/filter_bar.dart';
 import '../../widgets/photo.dart';
+import '../../widgets/print_actions.dart';
 import '../donor/chat_page.dart';
 import 'chat_moderation_page.dart';
+import '../../widgets/tabang_checklist.dart';
 import '../../widgets/tabang_dropdown.dart';
 
 /// User management for chapter staff.
@@ -46,8 +53,10 @@ class _UserManagementPageState extends State<UserManagementPage> {
   /// 0 = accounts, 1 = moderation.
   int _section = 0;
 
-  AccountStatus? _statusFilter;
-  UserRole? _roleFilter;
+  // Multi-select filters shared with Inventory and Blood Bank. An empty set
+  // means that filter is off (show every option).
+  Set<AccountStatus> _statusFilter = <AccountStatus>{};
+  Set<UserRole> _roleFilter = <UserRole>{};
   String _query = '';
 
   @override
@@ -67,33 +76,67 @@ class _UserManagementPageState extends State<UserManagementPage> {
     if (mounted) setState(() {});
   }
 
-  bool _matchesUser(AppUser user, {AccountStatus? status, UserRole? role}) {
-    if (status != null && user.status != status) return false;
-    if (role != null && user.role != role) return false;
-    if (_query.isNotEmpty) {
-      final q = _query.toLowerCase();
+  bool _matchesUser(
+    AppUser user, {
+    Set<AccountStatus>? status,
+    Set<UserRole>? role,
+    String? query,
+  }) {
+    final statuses = status ?? _statusFilter;
+    final roles = role ?? _roleFilter;
+    if (statuses.isNotEmpty && !statuses.contains(user.status)) return false;
+    if (roles.isNotEmpty && !roles.contains(user.role)) return false;
+    final q = (query ?? _query).trim().toLowerCase();
+    if (q.isNotEmpty) {
       final matches =
           user.fullName.toLowerCase().contains(q) ||
           user.alias.toLowerCase().contains(q) ||
           user.email.toLowerCase().contains(q) ||
-          user.barangay.toLowerCase().contains(q);
+          user.barangay.toLowerCase().contains(q) ||
+          _repo.donorNumberFor(user).toLowerCase().contains(q);
       if (!matches) return false;
     }
     return true;
   }
 
-  /// Faceted count: the candidate replaces this dropdown's own filter while
-  /// the other filter and the search term stay applied.
-  int _userCount({AccountStatus? status, UserRole? role}) {
+  /// Faceted count for one option: the candidate replaces its own checklist
+  /// (so every option in an open sheet stays selectable) while the other
+  /// checklist and the search term stay applied.
+  int _userCount({
+    AccountStatus? status,
+    UserRole? role,
+    Iterable<AccountStatus>? statuses,
+    Iterable<UserRole>? roles,
+    String? query,
+  }) {
     return _repo.users
-        .where((u) => _matchesUser(u, status: status, role: role))
+        .where(
+          (u) => _matchesUser(
+            u,
+            status: statuses?.toSet() ?? (status == null ? null : {status}),
+            role: roles?.toSet() ?? (role == null ? null : {role}),
+            query: query,
+          ),
+        )
         .length;
   }
 
   List<AppUser> get _users {
-    return _repo.users
-        .where((u) => _matchesUser(u, status: _statusFilter, role: _roleFilter))
-        .toList();
+    return _repo.users.where((u) => _matchesUser(u)).toList();
+  }
+
+  bool get _hasUserFilters =>
+      _query.trim().isNotEmpty ||
+      _statusFilter.isNotEmpty ||
+      _roleFilter.isNotEmpty;
+
+  void _clearUserFilters() {
+    _search.clear();
+    setState(() {
+      _query = '';
+      _statusFilter = <AccountStatus>{};
+      _roleFilter = <UserRole>{};
+    });
   }
 
   /// Self-service and privilege escalation guard.
@@ -166,7 +209,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                         'TABANG generates a temporary password and shows it '
                         'once for you to hand over.',
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           height: 1.5,
                           color: context.textMuted,
                         ),
@@ -240,8 +283,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                         controller: aliasController,
                         decoration: const InputDecoration(
                           labelText: 'Nickname (public)',
-                          helperText:
-                              'The only name other users see; must be unique',
+                          helperText: 'Choose a unique name for others to see.',
                         ),
                         validator: (v) {
                           final alias = v?.trim() ?? '';
@@ -357,6 +399,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                           keyboardType: const TextInputType.numberWithOptions(
                             decimal: true,
                           ),
+                          inputFormatters: [weightKgFormatter],
                           decoration: const InputDecoration(
                             labelText: 'Weight (kg)',
                             helperText: 'At least 50 kg is required to donate',
@@ -375,7 +418,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                         Text(
                           error!,
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             color: TabangColors.danger,
                           ),
                         ),
@@ -385,30 +428,48 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 ),
               ),
             ),
+            actionsAlignment: MainAxisAlignment.spaceBetween,
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext),
                 child: const Text('Cancel'),
               ),
               ElevatedButton(
-                onPressed: () {
+                onPressed: () async {
                   if (!formKey.currentState!.validate()) return;
-                  final result = AuthService.instance.adminCreateUser(
-                    actorId: actor.id,
-                    firstName: firstNameController.text.trim(),
-                    middleName: middleNameController.text.trim(),
-                    lastName: lastNameController.text.trim(),
-                    alias: aliasController.text.trim(),
-                    email: emailController.text.trim(),
-                    phone: phoneController.text.trim(),
-                    barangay: barangay,
-                    role: role,
-                    bloodType: isDonor ? bloodType : null,
-                    birthDate: isDonor ? birthDate : null,
-                    weightKg: isDonor
-                        ? double.tryParse(weightController.text.trim())
-                        : null,
-                  );
+                  final result = AccountApi.instance.connected
+                      ? await AccountApi.instance.createManaged({
+                          'firstName': firstNameController.text.trim(),
+                          'middleName': middleNameController.text.trim(),
+                          'lastName': lastNameController.text.trim(),
+                          'alias': aliasController.text.trim(),
+                          'email': emailController.text.trim(),
+                          'phone': phoneController.text.trim(),
+                          'barangay': barangay,
+                          'role': role,
+                          'bloodType': isDonor ? bloodType : null,
+                          'birthDate': isDonor ? birthDate : null,
+                          'weightKg': isDonor
+                              ? double.tryParse(weightController.text.trim())
+                              : null,
+                        })
+                      : AuthService.instance.adminCreateUser(
+                          actorId: actor.id,
+                          firstName: firstNameController.text.trim(),
+                          middleName: middleNameController.text.trim(),
+                          lastName: lastNameController.text.trim(),
+                          alias: aliasController.text.trim(),
+                          email: emailController.text.trim(),
+                          phone: phoneController.text.trim(),
+                          barangay: barangay,
+                          role: role,
+                          bloodType: isDonor ? bloodType : null,
+                          birthDate: isDonor ? birthDate : null,
+                          weightKg: isDonor
+                              ? double.tryParse(weightController.text.trim())
+                              : null,
+                        );
+                  if (!dialogContext.mounted || !context.mounted) return;
                   if (!result.ok) {
                     setDialogState(() => error = result.error);
                     return;
@@ -443,7 +504,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
               Text(
                 '${user.fullName} · ${user.alias}',
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 14,
                   fontWeight: FontWeight.w700,
                   color: context.textColor,
                 ),
@@ -459,7 +520,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 child: SelectableText(
                   credentials,
                   style: const TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.6,
                     fontFamily: 'monospace',
                   ),
@@ -470,7 +531,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 'This password is shown once and is stored only as a hash. '
                 'Ask the user to change it after signing in.',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   height: 1.5,
                   color: context.textMuted,
                 ),
@@ -478,6 +539,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
             ],
           ),
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton.icon(
             onPressed: () async {
@@ -488,7 +550,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 );
               }
             },
-            icon: const Icon(Icons.copy_all_outlined, size: 15),
+            icon: const Icon(Icons.copy_all_outlined, size: 16),
             label: const Text('Copy'),
           ),
           ElevatedButton(
@@ -503,10 +565,6 @@ class _UserManagementPageState extends State<UserManagementPage> {
   @override
   Widget build(BuildContext context) {
     final users = _users;
-    final pending = _repo.users
-        .where((u) => u.status == AccountStatus.unverified)
-        .length;
-
     // Accounts and Moderation are two tabs of one destination: staff discipline
     // an account where they see it, so the moderation queue no longer needs its
     // own sidebar entry.
@@ -525,12 +583,12 @@ class _UserManagementPageState extends State<UserManagementPage> {
               segments: const [
                 ButtonSegment(
                   value: 0,
-                  icon: Icon(Icons.people_outline, size: 15),
+                  icon: Icon(Icons.people_outline, size: 16),
                   label: Text('Accounts', softWrap: false),
                 ),
                 ButtonSegment(
                   value: 1,
-                  icon: Icon(Icons.gavel_outlined, size: 15),
+                  icon: Icon(Icons.gavel_outlined, size: 16),
                   label: Text('Moderation', softWrap: false),
                 ),
               ],
@@ -543,7 +601,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
         ),
         Expanded(
           child: _section == 0
-              ? _buildAccounts(context, users, pending)
+              ? _buildAccounts(context, users)
               : ChatModerationPage(
                   currentUser: widget.currentUser,
                   embedded: true,
@@ -553,35 +611,68 @@ class _UserManagementPageState extends State<UserManagementPage> {
     );
   }
 
-  Widget _buildAccounts(
-    BuildContext context,
-    List<AppUser> users,
-    int pending,
-  ) {
+  Widget _buildAccounts(BuildContext context, List<AppUser> users) {
     return SingleChildScrollView(
       padding: context.pagePadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          PageHeader(
-            title: 'User management',
-            subtitle:
-                'Verify donors, issue warnings and manage account standing.',
-            actions: [
-              OutlinedButton.icon(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const heading = Row(
+                children: [
+                  Flexible(
+                    child: PageHeader(
+                      title: 'User management',
+                      subtitle: 'Verify donors, issue warnings and manage account standing.',
+                    ),
+                  ),
+                  SizedBox(width: TabangSpace.xs),
+                  HelpTip(
+                    title: 'User filters',
+                    message:
+                        'Search matches the account name, public alias, email, '
+                        'barangay or donor number.\n\n'
+                        'Status separates unverified, verified, warned and suspended '
+                        'accounts. Role separates community users, donors, recipients, '
+                        'staff and admins.\n\n'
+                        'Choose one or more statuses or roles. Counts beside each '
+                        'option show how many accounts match the other active '
+                        'filters and the search.',
+                  ),
+                ],
+              );
+              final create = FilledButton.icon(
                 onPressed: () => _showCreateUserDialog(context),
-                icon: const Icon(Icons.person_add_alt_1_outlined, size: 15),
+                icon: const Icon(Icons.person_add_alt_1_outlined, size: 16),
                 label: const Text('Create user'),
-              ),
-              if (pending > 0)
-                StatusPill(
-                  '$pending awaiting verification',
-                  tone: Tone.warning,
-                  icon: Icons.pending_outlined,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: TabangSpace.lg,
+                  ),
                 ),
-            ],
+              );
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              if (constraints.maxWidth < 350 * scale) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    heading,
+                    const SizedBox(height: TabangSpace.md),
+                    create,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  const Expanded(child: heading),
+                  const SizedBox(width: TabangSpace.sm),
+                  create,
+                ],
+              );
+            },
           ),
-          const SizedBox(height: TabangSpace.xl),
+          const SizedBox(height: TabangSpace.lg),
 
           // Donor registrations submitted from Donor Hub. They are a different
           // queue from account status: the applicant is already a user, staff
@@ -593,17 +684,19 @@ class _UserManagementPageState extends State<UserManagementPage> {
 
           TabangFilterBar(
             search: TextField(
+              key: const ValueKey('userSearch'),
               controller: _search,
               onChanged: (v) => setState(() => _query = v),
-              style: const TextStyle(fontSize: 12.5),
+              style: const TextStyle(fontSize: 13.5),
               decoration: InputDecoration(
-                hintText: 'Name, alias, email, barangay',
+                hintText: 'Name, alias, email, barangay or donor no.',
                 isDense: true,
                 prefixIcon: const Icon(Icons.search, size: 17),
                 suffixIcon: _query.isEmpty
                     ? null
                     : IconButton(
-                        icon: const Icon(Icons.close, size: 15),
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close, size: 16),
                         onPressed: () {
                           _search.clear();
                           setState(() => _query = '');
@@ -611,65 +704,58 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       ),
               ),
             ),
-            trailing: const HelpTip(
-              title: 'User filters',
-              message:
-                  'Search matches the account name, public alias, email or '
-                  'barangay.\n\n'
-                  'Status separates unverified, verified, warned and suspended '
-                  'accounts. Role separates community users, donors, recipients, '
-                  'staff and admins.\n\n'
-                  'Counts beside each option show how many accounts match the '
-                  'other active filter.',
-            ),
+            trailing: _hasUserFilters
+                ? TextButton.icon(
+                    key: const ValueKey('userClearFilters'),
+                    onPressed: _clearUserFilters,
+                    icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+                    label: const Text('Clear filters'),
+                  )
+                : null,
+            minFilterWidth: 150,
+            maxFilterWidth: context.isPhone ? double.infinity : 280,
             filters: [
-              TabangDropdown<AccountStatus?>(
-                initialValue: _statusFilter,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Status',
-                  isDense: true,
-                ),
-                style: TextStyle(fontSize: 12.5, color: context.textColor),
-                items: [
-                  const DropdownMenuItem<AccountStatus?>(
-                    value: null,
-                    child: Text('All statuses'),
-                  ),
-                  ...AccountStatus.values.map(
-                    (s) => DropdownMenuItem<AccountStatus?>(
-                      value: s,
-                      child: Text(s.label),
-                    ),
-                  ),
+              TabangChecklist<AccountStatus>(
+                key: const ValueKey('userStatusFilter'),
+                label: 'Status',
+                title: 'Show by account status',
+                allLabel: 'All statuses',
+                style: TextStyle(fontSize: 13.5, color: context.textColor),
+                options: [
+                  for (final s in AccountStatus.values)
+                    TabangChecklistOption(value: s, label: s.label),
                 ],
-                onChanged: (v) => setState(() => _statusFilter = v),
+                selected: _statusFilter,
+                resultCount: _userCount(
+                  statuses: _statusFilter,
+                  roles: _roleFilter,
+                ),
                 countFor: (value) =>
-                    _userCount(status: value, role: _roleFilter),
+                    _userCount(status: value, roles: _roleFilter),
+                onChanged: (value) => setState(() {
+                  _statusFilter = value;
+                }),
               ),
-              TabangDropdown<UserRole?>(
-                initialValue: _roleFilter,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Role',
-                  isDense: true,
-                ),
-                style: TextStyle(fontSize: 12.5, color: context.textColor),
-                items: [
-                  const DropdownMenuItem<UserRole?>(
-                    value: null,
-                    child: Text('All roles'),
-                  ),
-                  ...UserRole.values.map(
-                    (r) => DropdownMenuItem<UserRole?>(
-                      value: r,
-                      child: Text(r.label),
-                    ),
-                  ),
+              TabangChecklist<UserRole>(
+                key: const ValueKey('userRoleFilter'),
+                label: 'Role',
+                title: 'Show by role',
+                allLabel: 'All roles',
+                style: TextStyle(fontSize: 13.5, color: context.textColor),
+                options: [
+                  for (final r in UserRole.values)
+                    TabangChecklistOption(value: r, label: r.label),
                 ],
-                onChanged: (v) => setState(() => _roleFilter = v),
+                selected: _roleFilter,
+                resultCount: _userCount(
+                  statuses: _statusFilter,
+                  roles: _roleFilter,
+                ),
                 countFor: (value) =>
-                    _userCount(status: _statusFilter, role: value),
+                    _userCount(role: value, statuses: _statusFilter),
+                onChanged: (value) => setState(() {
+                  _roleFilter = value;
+                }),
               ),
             ],
           ),
@@ -728,11 +814,11 @@ class _UserManagementPageState extends State<UserManagementPage> {
           ),
           const SizedBox(height: 6),
           Text(
-            'These users already have accounts; verifying the blood card is '
+            'These users already have accounts. Verifying the blood card is '
             'what lets them donate and appear in the directory. Interview them '
             'and complete the screening before verifying.',
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13.5,
               height: 1.5,
               color: context.textMuted,
             ),
@@ -768,10 +854,8 @@ class _UserManagementPageState extends State<UserManagementPage> {
                   children: [
                     Text(
                       user?.fullName ?? application.userId,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                         color: context.textColor,
                       ),
@@ -779,9 +863,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                     Text(
                       '${user?.alias ?? ''} · form ${application.id} · '
                       '${formatRelative(application.submittedAt)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: context.textMuted),
+                      style: TextStyle(fontSize: 13, color: context.textMuted),
                     ),
                   ],
                 ),
@@ -804,10 +886,8 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       '${application.cardNumber == null ? '' : ' · ${application.cardNumber}'}'
                       ' — verify the card on site'
                 : 'Needs a new donor card — full first-time process on site',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 13,
               height: 1.4,
               color: context.textMuted,
             ),
@@ -816,7 +896,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
             Text(
               'Plans to visit ${formatDate(application.preferredVisit!)}',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 13,
                 height: 1.4,
                 color: context.textMuted,
               ),
@@ -824,18 +904,16 @@ class _UserManagementPageState extends State<UserManagementPage> {
           if (application.note != null && application.note!.isNotEmpty)
             Text(
               'Note: ${application.note}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 13,
                 height: 1.4,
                 color: context.textMuted,
               ),
             ),
           const SizedBox(height: 8),
           Wrap(
-            spacing: TabangSpace.sm,
-            runSpacing: TabangSpace.sm,
+            spacing: TabangSpace.md,
+            runSpacing: TabangSpace.md,
             children: [
               FilledButton.icon(
                 onPressed: () => _decideApplication(
@@ -850,7 +928,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                     horizontal: TabangSpace.md,
                   ),
                 ),
-                icon: const Icon(Icons.verified_outlined, size: 16),
+                icon: const Icon(Icons.verified_outlined, size: 17),
                 label: const Text('Verify donor'),
               ),
               OutlinedButton.icon(
@@ -867,12 +945,12 @@ class _UserManagementPageState extends State<UserManagementPage> {
                     horizontal: TabangSpace.md,
                   ),
                 ),
-                icon: const Icon(Icons.request_page_outlined, size: 16),
+                icon: const Icon(Icons.request_page_outlined, size: 17),
                 label: const Text('Request documents'),
               ),
               TextButton.icon(
                 onPressed: () => _showApplicationDetails(context, application),
-                icon: const Icon(Icons.article_outlined, size: 16),
+                icon: const Icon(Icons.article_outlined, size: 17),
                 label: const Text('View form'),
               ),
             ],
@@ -974,7 +1052,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                   'Medical data is collected on the PRC interview sheet at the '
                   'chapter — the app deliberately does not store it.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.45,
                     color: dialogContext.textMuted,
                   ),
@@ -984,7 +1062,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                   Text(
                     'Requested documents',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w700,
                       color: dialogContext.textColor,
                     ),
@@ -996,7 +1074,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       child: Text(
                         '• $document',
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           height: 1.4,
                           color: dialogContext.textMuted,
                         ),
@@ -1007,6 +1085,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
             ),
           ),
         ),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
@@ -1042,14 +1121,14 @@ class _UserManagementPageState extends State<UserManagementPage> {
             width: 110,
             child: Text(
               label,
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             ),
           ),
           Expanded(
             child: Text(
               value,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: context.textColor,
               ),
@@ -1063,133 +1142,207 @@ class _UserManagementPageState extends State<UserManagementPage> {
   Widget _buildUserCard(BuildContext context, AppUser user) {
     final eligibility = EligibilityEngine.evaluate(user);
     final isDonor = user.role == UserRole.donor;
+    final factsStyle = TextStyle(fontSize: 14, color: context.textMuted);
 
+    // Mirrors RequestListCard and DonorListCard: a 42 px rounded illustration,
+    // the name and role on the first line, the account state pill at the top
+    // right, then the facts, then one tidy footer of actions. The old card
+    // stacked name, role, alias, contact and donor facts as five loose lines
+    // and ended in a row of oversized buttons that did not match the
+    // community cards.
     return SurfaceCard(
+      padding: EdgeInsets.zero,
       onTap: () => _showUserDetails(context, user),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ClipOval(
-                child: SizedBox(
-                  width: 38,
-                  height: 38,
-                  child: TabangPhoto(
-                    user.photoAsset,
-                    semanticLabel: '${user.alias} profile photo',
-                    creditLabel: user.alias,
-                    fallbackIcon: Icons.person_outline,
-                    fallbackIconSize: 18,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              TabangSpace.lg,
+              TabangSpace.lg,
+              TabangSpace.lg,
+              0,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: SizedBox(
+                    width: 42,
+                    height: 42,
+                    child: TabangPhoto(
+                      user.photoAsset,
+                      semanticLabel: '${user.alias} profile illustration',
+                      creditLabel: user.alias,
+                      fallbackIcon: Icons.person_outline,
+                      fallbackIconSize: 20,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: TabangSpace.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Wrap, not Row: on a phone the pills drop to the next
-                    // line instead of squeezing the name to one character.
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          user.fullName,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: context.textColor,
-                          ),
+                const SizedBox(width: TabangSpace.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        user.fullName,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: context.textColor,
                         ),
-                        StatusPill(
-                          user.status.label,
-                          tone: toneForAccount(user.status),
-                          dense: true,
-                        ),
-                        StatusPill(
-                          user.role.label,
-                          tone: Tone.neutral,
-                          dense: true,
-                        ),
-                        if (user.warningCount > 0)
-                          StatusPill(
-                            '${user.warningCount} warning'
-                            '${user.warningCount == 1 ? '' : 's'}',
-                            tone: Tone.warning,
-                            dense: true,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${user.alias} · ${user.email} · ${user.barangay}',
-                      style: TextStyle(fontSize: 12, color: context.textMuted),
-                    ),
-                    if (isDonor) ...[
+                      ),
                       const SizedBox(height: 3),
                       Wrap(
                         spacing: TabangSpace.sm,
-                        runSpacing: 2,
+                        runSpacing: TabangSpace.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          if (user.bloodType != null)
+                          StatusPill(user.role.label, dense: true),
+                          Text(
+                            user.alias,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: context.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: TabangSpace.sm),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 132),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      StatusPill(
+                        user.status.label,
+                        tone: toneForAccount(user.status),
+                        dense: true,
+                      ),
+                      if (user.warningCount > 0) ...[
+                        const SizedBox(height: 4),
+                        StatusPill(
+                          '${user.warningCount} warning'
+                          '${user.warningCount == 1 ? '' : 's'}',
+                          tone: Tone.warning,
+                          dense: true,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: TabangSpace.sm),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: TabangSpace.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.mail_outline,
+                        size: 15,
+                        color: context.textMuted,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        '${user.email} · ${user.barangay}',
+                        style: factsStyle,
+                      ),
+                    ),
+                  ],
+                ),
+                if (isDonor) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: TabangSpace.md,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Donor No. ${_repo.donorNumberFor(user)}',
+                        key: ValueKey('userDonorNumber-${user.id}'),
+                        style: factsStyle,
+                      ),
+                      if (user.bloodType != null)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.favorite_border,
+                              size: 14,
+                              color: TabangColors.crimson,
+                            ),
+                            const SizedBox(width: 4),
                             Text(
                               user.bloodType!.label,
                               style: const TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w700,
                                 color: TabangColors.crimson,
                               ),
                             ),
-                          if (user.weightKg != null)
-                            Text(
-                              '${user.weightKg!.toStringAsFixed(0)} kg',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: context.textMuted,
-                              ),
-                            ),
-                          Text(
-                            '${user.totalDonations} donations · '
-                            'RBC: ${eligibility.summary}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: eligibility.isEligible
-                                  ? TabangColors.success
-                                  : context.textMuted,
-                            ),
-                          ),
-                          if (user.lastDonationComponent != null)
-                            Text(
-                              'last: ${user.lastDonationComponent!.label}',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: context.textMuted,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                    if (user.suspensionReason != null) ...[
-                      const SizedBox(height: 3),
+                          ],
+                        ),
+                      if (user.weightKg != null)
+                        Text(
+                          '${user.weightKg!.toStringAsFixed(user.weightKg! % 1 == 0 ? 0 : 1)} kg',
+                          style: factsStyle,
+                        ),
                       Text(
-                        'Reason: ${user.suspensionReason}',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: TabangColors.danger,
+                        '${user.totalDonations} donations · '
+                        'RBC: ${eligibility.summary}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: eligibility.isEligible
+                              ? TabangColors.success
+                              : context.textMuted,
                         ),
                       ),
+                      if (user.lastDonationComponent != null)
+                        Text(
+                          'last: ${user.lastDonationComponent!.label}',
+                          style: factsStyle,
+                        ),
                     ],
-                  ],
-                ),
-              ),
-            ],
+                  ),
+                ],
+                if (user.suspensionReason != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Reason: ${user.suspensionReason}',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      color: TabangColors.danger,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
           const SizedBox(height: TabangSpace.md),
-          _buildActions(context, user),
+          Divider(height: 1, thickness: 1, color: context.border),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              TabangSpace.lg,
+              TabangSpace.md,
+              TabangSpace.lg,
+              TabangSpace.lg,
+            ),
+            child: _buildActions(context, user),
+          ),
         ],
       ),
     );
@@ -1197,7 +1350,10 @@ class _UserManagementPageState extends State<UserManagementPage> {
 
   Widget _buildActions(BuildContext context, AppUser user) {
     if (user.id == widget.currentUser.id) {
-      return const StatusPill('This is you', tone: Tone.neutral, dense: true);
+      return const Align(
+        alignment: Alignment.centerLeft,
+        child: StatusPill('This is you', tone: Tone.neutral, dense: true),
+      );
     }
 
     final protected = _protectedLabel(user);
@@ -1207,99 +1363,157 @@ class _UserManagementPageState extends State<UserManagementPage> {
         user.status != AccountStatus.suspended &&
         user.status != AccountStatus.unverified;
 
-    final actions = <Widget>[
-      _messageButton(context, user),
-      if (protected != null)
-        StatusPill(protected, tone: Tone.neutral, dense: true)
-      else ...[
-        if (canRecord)
-          OutlinedButton.icon(
-            onPressed: () => _recordDonation(context, user),
-            icon: const Icon(Icons.bloodtype_outlined, size: 14),
-            label: const Text('Record donation'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.md,
-                vertical: TabangSpace.sm,
-              ),
-            ),
+    final message = _messageButton(context, user);
+    if (protected != null) {
+      return Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: TabangSpace.sm,
+        runSpacing: TabangSpace.sm,
+        children: [
+          CardActionButton(
+            label: 'Message',
+            icon: Icons.chat_bubble_outline,
+            expand: false,
+            tooltip: 'Message ${user.alias}',
+            onPressed: () => _openConversation(context, user),
           ),
-        if (isDonor)
-          OutlinedButton.icon(
-            onPressed: () => _editDonationWindow(context, user),
-            icon: const Icon(Icons.event_repeat_outlined, size: 14),
-            label: const Text('Donation window'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.md,
-                vertical: TabangSpace.sm,
-              ),
-            ),
-          ),
-        if (isDonor)
-          OutlinedButton.icon(
-            onPressed: () => _editDonationTypes(context, user),
-            icon: const Icon(Icons.category_outlined, size: 14),
-            label: const Text('Donation types'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.md,
-                vertical: TabangSpace.sm,
-              ),
-            ),
-          ),
-        if (user.status == AccountStatus.unverified)
-          ElevatedButton.icon(
-            onPressed: () => _repo.verifyUser(user.id),
-            icon: const Icon(Icons.verified_outlined, size: 14),
-            label: const Text('Verify'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: TabangColors.success,
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.md,
-                vertical: TabangSpace.sm,
-              ),
-            ),
-          ),
-        if (!user.role.isAdminSide &&
-            user.status == AccountStatus.verified &&
-            user.bloodCardVerified)
-          OutlinedButton.icon(
-            onPressed: () => _unverifyUser(context, user),
-            icon: const Icon(Icons.badge_outlined, size: 14),
-            label: const Text('Unverify'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.md,
-                vertical: TabangSpace.sm,
-              ),
-            ),
-          ),
-        // Warn and Suspend are issued from Moderation (the Users page has a
-        // Moderation tab), so a mis-tap on an unrelated account row cannot
-        // discipline someone. Removing a warning is the lenient direction, so
-        // it stays available here where staff can see the account's record.
-        if (user.warningCount > 0)
-          OutlinedButton.icon(
-            onPressed: () => _removeLatestWarning(context, user),
-            icon: const Icon(Icons.undo, size: 14),
-            label: const Text('Remove warning'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(
-                horizontal: TabangSpace.md,
-                vertical: TabangSpace.sm,
-              ),
-            ),
-          ),
-        if (user.status == AccountStatus.suspended)
-          const StatusPill('Suspended', tone: Tone.danger, dense: true),
-      ],
-    ];
+          StatusPill(protected, dense: true),
+        ],
+      );
+    }
 
-    return Wrap(
-      spacing: TabangSpace.sm,
-      runSpacing: TabangSpace.sm,
-      children: actions,
+    Widget? primary;
+    if (canRecord) {
+      primary = CardActionButton(
+        label: 'Record donation',
+        icon: Icons.bloodtype_outlined,
+        onPressed: () => _recordDonation(context, user),
+      );
+    } else if (user.status == AccountStatus.unverified) {
+      primary = CardActionButton(
+        label: 'Verify',
+        icon: Icons.verified_outlined,
+        tone: CardActionTone.primary,
+        onPressed: () => _repo.verifyUser(user.id),
+      );
+    }
+
+    // One set of permissions drives both the desktop buttons and phone menu.
+    // Warn and Suspend stay exclusively in Moderation.
+    final more = <({String label, IconData icon, VoidCallback run})>[
+      if (isDonor) ...[
+        (
+          label: 'Donation window',
+          icon: Icons.event_repeat_outlined,
+          run: () => _editDonationWindow(context, user),
+        ),
+        (
+          label: 'Donation types',
+          icon: Icons.category_outlined,
+          run: () => _editDonationTypes(context, user),
+        ),
+      ],
+      if (!user.role.isAdminSide &&
+          user.status == AccountStatus.verified &&
+          user.bloodCardVerified)
+        (
+          label: 'Unverify',
+          icon: Icons.badge_outlined,
+          run: () => _unverifyUser(context, user),
+        ),
+      if (user.warningCount > 0)
+        (
+          label: 'Remove warning',
+          icon: Icons.undo,
+          run: () => _removeLatestWarning(context, user),
+        ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 720) {
+          return Wrap(
+            spacing: TabangSpace.sm,
+            runSpacing: TabangSpace.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              CardActionButton(
+                label: 'Message',
+                icon: Icons.chat_bubble_outline,
+                expand: false,
+                tooltip: 'Message ${user.alias}',
+                onPressed: () => _openConversation(context, user),
+              ),
+              if (canRecord)
+                CardActionButton(
+                  label: 'Record donation',
+                  icon: Icons.bloodtype_outlined,
+                  expand: false,
+                  onPressed: () => _recordDonation(context, user),
+                )
+              else if (user.status == AccountStatus.unverified)
+                CardActionButton(
+                  label: 'Verify',
+                  icon: Icons.verified_outlined,
+                  tone: CardActionTone.primary,
+                  expand: false,
+                  onPressed: () => _repo.verifyUser(user.id),
+                ),
+              for (final action in more)
+                CardActionButton(
+                  label: action.label,
+                  icon: action.icon,
+                  expand: false,
+                  onPressed: action.run,
+                ),
+            ],
+          );
+        }
+        // Keep the frequent actions visible, with the same trailing control
+        // for account-specific edits regardless of how many are available.
+        // The overflow menu is the same height as the action buttons and the
+        // row centres children, so its icon lines up with their labels.
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final useIcon = primary != null && constraints.maxWidth < 330 * scale;
+        return Row(
+          children: [
+            if (useIcon)
+              IconButton.outlined(
+                tooltip: 'Message ${user.alias}',
+                onPressed: () => _openConversation(context, user),
+                icon: const Icon(Icons.chat_bubble_outline, size: 17),
+              )
+            else
+              Expanded(flex: 2, child: message),
+            if (primary != null) ...[
+              const SizedBox(width: TabangSpace.sm),
+              Expanded(flex: 3, child: primary),
+            ],
+            if (more.isNotEmpty) ...[
+              const SizedBox(width: TabangSpace.sm),
+              PopupMenuButton<VoidCallback>(
+                tooltip: 'More actions for ${user.alias}',
+                icon: const Icon(Icons.more_horiz),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                onSelected: (run) => run(),
+                itemBuilder: (context) => [
+                  for (final action in more)
+                    PopupMenuItem(
+                      value: action.run,
+                      child: Row(
+                        children: [
+                          Icon(action.icon, size: 17),
+                          const SizedBox(width: TabangSpace.md),
+                          Flexible(child: Text(action.label)),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -1368,16 +1582,10 @@ class _UserManagementPageState extends State<UserManagementPage> {
   }
 
   Widget _messageButton(BuildContext context, AppUser user) {
-    return OutlinedButton.icon(
+    return CardActionButton(
+      label: 'Message',
+      icon: Icons.chat_bubble_outline,
       onPressed: () => _openConversation(context, user),
-      icon: const Icon(Icons.chat_bubble_outline, size: 14),
-      label: const Text('Message'),
-      style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(
-          horizontal: TabangSpace.md,
-          vertical: TabangSpace.sm,
-        ),
-      ),
     );
   }
 
@@ -1413,8 +1621,8 @@ class _UserManagementPageState extends State<UserManagementPage> {
             title: Text('Message ${user.alias}'),
             leading: const BackButton(),
           ),
-          body: DecoratedBox(
-            decoration: BoxDecoration(gradient: TabangGradients.page(context)),
+          body: TabangAnimatedBackground(
+            intensity: 0.85,
             child: ChatPage(
               user: widget.currentUser,
               allowNewConversation: true,
@@ -1439,229 +1647,245 @@ class _UserManagementPageState extends State<UserManagementPage> {
         builder: (dialogContext, setDialogState) {
           final live = _repo.userById(user.id) ?? user;
           return AlertDialog(
-            title: Row(
-              children: [
-                ClipOval(
-                  child: SizedBox(
-                    width: 38,
-                    height: 38,
-                    child: TabangPhoto(
-                      user.photoAsset,
-                      semanticLabel: '${user.alias} profile photo',
-                      creditLabel: user.alias,
-                      fallbackIcon: Icons.person_outline,
-                      fallbackIconSize: 18,
+            title: SelectionArea(
+              child: Row(
+                children: [
+                  ClipOval(
+                    child: SizedBox(
+                      width: 38,
+                      height: 38,
+                      child: TabangPhoto(
+                        user.photoAsset,
+                        semanticLabel: '${user.alias} profile photo',
+                        creditLabel: user.alias,
+                        fallbackIcon: Icons.person_outline,
+                        fallbackIconSize: 18,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: TabangSpace.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          user.fullName,
+                          style: const TextStyle(fontSize: 15),
+                        ),
+                        Text(
+                          '${user.alias} · ${user.role.label}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w400,
+                            color: dialogContext.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            content: SelectionArea(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 460,
+                  maxHeight: 460,
                 ),
-                const SizedBox(width: TabangSpace.md),
-                Expanded(
+                child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(user.fullName, style: const TextStyle(fontSize: 15)),
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: [
+                          StatusPill(
+                            user.status.label,
+                            tone: toneForAccount(user.status),
+                            dense: true,
+                          ),
+                          StatusPill(
+                            user.role.label,
+                            tone: Tone.neutral,
+                            dense: true,
+                          ),
+                          if (live.warningCount > 0)
+                            StatusPill(
+                              '${live.warningCount} of 3 warnings',
+                              tone: Tone.warning,
+                              dense: true,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: TabangSpace.md),
+                      _detailRow(dialogContext, 'Email', user.email),
+                      _detailRow(dialogContext, 'Phone', user.phone),
+                      _detailRow(dialogContext, 'Barangay', user.barangay),
+                      _detailRow(
+                        dialogContext,
+                        'Registered',
+                        formatDate(user.registeredOn),
+                      ),
+                      if (isDonor) ...[
+                        const Divider(height: TabangSpace.xl),
+                        _detailRow(
+                          dialogContext,
+                          'Donor No.',
+                          _repo.donorNumberFor(user),
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Blood type',
+                          user.bloodType?.label ?? 'Not recorded',
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Birth date',
+                          user.birthDate == null
+                              ? 'Not recorded'
+                              : formatDate(user.birthDate!),
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Weight',
+                          user.weightKg == null
+                              ? 'Not recorded'
+                              : '${user.weightKg!.toStringAsFixed(0)} kg',
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Donations',
+                          '${user.totalDonations}',
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Last donation',
+                          user.lastDonationDate == null
+                              ? 'None recorded'
+                              : formatDate(user.lastDonationDate!),
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Component',
+                          user.lastDonationComponent?.label ?? 'Not recorded',
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Blood card',
+                          user.bloodCardVerified ? 'Verified' : 'Not verified',
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Directory',
+                          user.isAvailable ? 'Visible' : 'Hidden by donor',
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Donation types',
+                          user.allowedComponents == null
+                              ? 'All types allowed'
+                              : user.allowedComponents!
+                                    .map((component) => component.label)
+                                    .join(', '),
+                        ),
+                        _detailRow(
+                          dialogContext,
+                          'Eligibility',
+                          eligibility.summary,
+                        ),
+                      ],
+                      if (user.suspensionReason != null) ...[
+                        const Divider(height: TabangSpace.xl),
+                        _detailRow(
+                          dialogContext,
+                          'Suspension reason',
+                          user.suspensionReason!,
+                        ),
+                      ],
+                      ..._warningLines(
+                        dialogContext,
+                        live,
+                        onChanged: () => setDialogState(() {}),
+                      ),
+                      const Divider(height: TabangSpace.xl),
                       Text(
-                        '${user.alias} · ${user.role.label}',
+                        'Recent activity',
                         style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w400,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: dialogContext.textColor,
+                        ),
+                      ),
+                      const SizedBox(height: TabangSpace.sm),
+                      ..._activityLines(dialogContext, user),
+                      const SizedBox(height: TabangSpace.md),
+                      Text(
+                        'Contact details and this record are visible to chapter '
+                        'staff and administrators only.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.45,
                           color: dialogContext.textMuted,
                         ),
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
-            content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460, maxHeight: 460),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        StatusPill(
-                          user.status.label,
-                          tone: toneForAccount(user.status),
-                          dense: true,
-                        ),
-                        StatusPill(
-                          user.role.label,
-                          tone: Tone.neutral,
-                          dense: true,
-                        ),
-                        if (live.warningCount > 0)
-                          StatusPill(
-                            '${live.warningCount} of 3 warnings',
-                            tone: Tone.warning,
-                            dense: true,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: TabangSpace.md),
-                    _detailRow(dialogContext, 'Email', user.email),
-                    _detailRow(dialogContext, 'Phone', user.phone),
-                    _detailRow(dialogContext, 'Barangay', user.barangay),
-                    _detailRow(
-                      dialogContext,
-                      'Registered',
-                      formatDate(user.registeredOn),
-                    ),
-                    if (isDonor) ...[
-                      const Divider(height: TabangSpace.xl),
-                      _detailRow(
-                        dialogContext,
-                        'Blood type',
-                        user.bloodType?.label ?? 'Not recorded',
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Birth date',
-                        user.birthDate == null
-                            ? 'Not recorded'
-                            : formatDate(user.birthDate!),
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Weight',
-                        user.weightKg == null
-                            ? 'Not recorded'
-                            : '${user.weightKg!.toStringAsFixed(0)} kg',
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Donations',
-                        '${user.totalDonations}',
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Last donation',
-                        user.lastDonationDate == null
-                            ? 'None recorded'
-                            : formatDate(user.lastDonationDate!),
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Component',
-                        user.lastDonationComponent?.label ?? 'Not recorded',
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Blood card',
-                        user.bloodCardVerified ? 'Verified' : 'Not verified',
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Directory',
-                        user.isAvailable ? 'Visible' : 'Hidden by donor',
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Donation types',
-                        user.allowedComponents == null
-                            ? 'All types allowed'
-                            : user.allowedComponents!
-                                  .map((component) => component.label)
-                                  .join(', '),
-                      ),
-                      _detailRow(
-                        dialogContext,
-                        'Eligibility',
-                        eligibility.summary,
-                      ),
-                    ],
-                    if (user.suspensionReason != null) ...[
-                      const Divider(height: TabangSpace.xl),
-                      _detailRow(
-                        dialogContext,
-                        'Suspension reason',
-                        user.suspensionReason!,
-                      ),
-                    ],
-                    ..._warningLines(
-                      dialogContext,
-                      live,
-                      onChanged: () => setDialogState(() {}),
-                    ),
-                    const Divider(height: TabangSpace.xl),
-                    Text(
-                      'Recent activity',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: dialogContext.textColor,
-                      ),
-                    ),
-                    const SizedBox(height: TabangSpace.sm),
-                    ..._activityLines(dialogContext, user),
-                    const SizedBox(height: TabangSpace.md),
-                    Text(
-                      'Contact details and this record are visible to chapter '
-                      'staff and administrators only.',
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.45,
-                        color: dialogContext.textMuted,
-                      ),
-                    ),
-                    // The actions live in the body as a wrapped row instead of
-                    // the AlertDialog action bar: four buttons could not fit on
-                    // one line at this width and the overflow bar stacked them
-                    // right-aligned, which read as broken.
-                    if (!other) ...[
-                      const SizedBox(height: TabangSpace.md),
-                      Wrap(
-                        spacing: TabangSpace.sm,
-                        runSpacing: TabangSpace.sm,
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(dialogContext);
-                              _openConversation(context, user);
-                            },
-                            icon: const Icon(
-                              Icons.chat_bubble_outline,
-                              size: 15,
-                            ),
-                            label: const Text('Message'),
-                          ),
-                          if (!user.role.isAdminSide &&
-                              user.status == AccountStatus.verified &&
-                              user.bloodCardVerified)
-                            OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(dialogContext);
-                                _unverifyUser(context, user);
-                              },
-                              icon: const Icon(Icons.badge_outlined, size: 15),
-                              label: const Text('Unverify'),
-                            ),
-                          if (isDonor)
-                            ElevatedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(dialogContext);
-                                _editDonationWindow(context, user);
-                              },
-                              icon: const Icon(
-                                Icons.event_repeat_outlined,
-                                size: 15,
-                              ),
-                              label: const Text('Donation window'),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
               ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Close'),
+              Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: TabangSpace.sm,
+                runSpacing: TabangSpace.sm,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => openMemberProfilePdf(context, live),
+                    icon: Icon(
+                      memberProfilePdfReady(live)
+                          ? Icons.print_outlined
+                          : Icons.visibility_outlined,
+                      size: 16,
+                    ),
+                    label: Text(memberProfilePrintLabel(live)),
+                  ),
+                  if (!other) ...[
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(dialogContext);
+                        _openConversation(context, user);
+                      },
+                      icon: const Icon(Icons.chat_bubble_outline, size: 16),
+                      label: const Text('Message'),
+                    ),
+                    if (!user.role.isAdminSide &&
+                        user.status == AccountStatus.verified &&
+                        user.bloodCardVerified)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(dialogContext);
+                          _unverifyUser(context, user);
+                        },
+                        icon: const Icon(Icons.badge_outlined, size: 16),
+                        label: const Text('Unverify'),
+                      ),
+                    if (isDonor)
+                      FilledButton.icon(
+                        onPressed: () {
+                          Navigator.pop(dialogContext);
+                          _editDonationWindow(context, user);
+                        },
+                        icon: const Icon(Icons.event_repeat_outlined, size: 16),
+                        label: const Text('Donation window'),
+                      ),
+                  ],
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('Close'),
+                  ),
+                ],
               ),
             ],
           );
@@ -1685,7 +1909,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
       Text(
         'Moderation warnings · ${user.warningCount} of 3 active',
         style: TextStyle(
-          fontSize: 12.5,
+          fontSize: 13.5,
           fontWeight: FontWeight.w700,
           color: context.textColor,
         ),
@@ -1712,7 +1936,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                     child: Text(
                       'Warning ${warning.level} of 3',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13,
                         fontWeight: FontWeight.w700,
                         color: context.textColor,
                       ),
@@ -1721,7 +1945,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                   TextButton.icon(
                     onPressed: () =>
                         _revokeWarning(context, user, warning, onChanged),
-                    icon: const Icon(Icons.undo, size: 14),
+                    icon: const Icon(Icons.undo, size: 15),
                     label: const Text('Remove'),
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -1733,7 +1957,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
               Text(
                 warning.message,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13,
                   height: 1.5,
                   color: context.textColor,
                 ),
@@ -1741,7 +1965,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
               const SizedBox(height: 4),
               Text(
                 '${warning.issuedByAlias} · ${formatDateTime(warning.issuedAt)}',
-                style: TextStyle(fontSize: 11, color: context.textMuted),
+                style: TextStyle(fontSize: 12, color: context.textMuted),
               ),
             ],
           ),
@@ -1779,7 +2003,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
       return [
         Text(
           'No recorded activity yet.',
-          style: TextStyle(fontSize: 12, color: context.textMuted),
+          style: TextStyle(fontSize: 13, color: context.textMuted),
         ),
       ];
     }
@@ -1790,7 +2014,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.history, size: 13, color: context.textMuted),
+              Icon(Icons.history, size: 14, color: context.textMuted),
               const SizedBox(width: 6),
               Expanded(
                 child: Text.rich(
@@ -1799,7 +2023,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       TextSpan(
                         text: event.summary,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: context.textColor,
                         ),
@@ -1807,7 +2031,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       TextSpan(
                         text: ' · ${formatRelative(event.at)}',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: context.textMuted,
                         ),
                       ),
@@ -1831,14 +2055,14 @@ class _UserManagementPageState extends State<UserManagementPage> {
             width: 128,
             child: Text(
               label,
-              style: TextStyle(fontSize: 11.5, color: context.textMuted),
+              style: TextStyle(fontSize: 12.5, color: context.textMuted),
             ),
           ),
           Expanded(
             child: Text(
               value,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: context.textColor,
               ),
@@ -1867,7 +2091,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 const Text(
                   'Use this after a transfusion or late data entry. It moves '
                   'the cooldown anchor without counting another donation.',
-                  style: TextStyle(fontSize: 12.5, height: 1.5),
+                  style: TextStyle(fontSize: 13.5, height: 1.5),
                 ),
                 const SizedBox(height: TabangSpace.md),
                 OutlinedButton.icon(
@@ -1882,7 +2106,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       setDialogState(() => date = picked);
                     }
                   },
-                  icon: const Icon(Icons.calendar_today_outlined, size: 15),
+                  icon: const Icon(Icons.calendar_today_outlined, size: 16),
                   label: Text('Last donation: ${formatDate(date)}'),
                 ),
                 const SizedBox(height: TabangSpace.sm),
@@ -1905,13 +2129,14 @@ class _UserManagementPageState extends State<UserManagementPage> {
                   '${EligibilityEngine.cooldownFor(component)}-day cooldown '
                   'applies to ${component.label.toLowerCase()}.',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     color: dialogContext.textMuted,
                   ),
                 ),
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -1963,7 +2188,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                   'Choose the components this donor may give. Everything else '
                   'is shown as unavailable in their Donor Hub eligibility and '
                   'is excluded from matching.',
-                  style: TextStyle(fontSize: 12.5, height: 1.5),
+                  style: TextStyle(fontSize: 13.5, height: 1.5),
                 ),
                 const SizedBox(height: TabangSpace.xs),
                 for (final component in BloodComponent.values)
@@ -1974,7 +2199,7 @@ class _UserManagementPageState extends State<UserManagementPage> {
                     controlAffinity: ListTileControlAffinity.leading,
                     title: Text(
                       component.label,
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(fontSize: 14),
                     ),
                     onChanged: (on) => setDialogState(() {
                       if (on == true) {
@@ -1992,13 +2217,14 @@ class _UserManagementPageState extends State<UserManagementPage> {
                       : 'Limited to ${selected.length} of '
                             '${BloodComponent.values.length} types.',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     color: dialogContext.textMuted,
                   ),
                 ),
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -2046,9 +2272,9 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 const Text(
                   'This records a completed donation today, increments the '
                   'donation count and starts the component-specific cooldown. '
-                  'It does not change blood-bank inventory; add the unit '
+                  'It does not change blood-bank inventory. Add the unit '
                   'separately in inventory management.',
-                  style: TextStyle(fontSize: 12.5, height: 1.55),
+                  style: TextStyle(fontSize: 13.5, height: 1.55),
                 ),
                 const SizedBox(height: TabangSpace.md),
                 TabangDropdown<BloodComponent>(
@@ -2069,11 +2295,12 @@ class _UserManagementPageState extends State<UserManagementPage> {
                 Text(
                   '${EligibilityEngine.cooldownFor(component)}-day cooldown '
                   'will apply to ${component.label.toLowerCase()}.',
-                  style: const TextStyle(fontSize: 11),
+                  style: const TextStyle(fontSize: 12),
                 ),
               ],
             ),
           ),
+          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),

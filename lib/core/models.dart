@@ -505,6 +505,7 @@ class AppUser {
     String? photoAsset,
     UserRole? role,
     DateTime? birthDate,
+    DateTime? registeredOn,
     bool? shareBarangay,
     bool? notifyRequests,
     bool? notifyChat,
@@ -523,7 +524,7 @@ class AppUser {
       phone: phone ?? this.phone,
       barangay: barangay ?? this.barangay,
       role: role ?? this.role,
-      registeredOn: registeredOn,
+      registeredOn: registeredOn ?? this.registeredOn,
       bloodType: bloodType ?? this.bloodType,
       birthDate: birthDate ?? this.birthDate,
       weightKg: weightKg ?? this.weightKg,
@@ -669,6 +670,7 @@ class BloodRequest {
     required this.id,
     required this.requesterId,
     required this.patientAlias,
+    this.patientName,
     required this.bloodType,
     required this.component,
     required this.unitsNeeded,
@@ -691,8 +693,51 @@ class BloodRequest {
   final String id;
   final String requesterId;
 
-  /// Tokenized patient reference — never the real patient name.
+  /// Tokenized patient reference — never the real patient name. Shown on
+  /// community surfaces and kept as an extra reference in the staff space.
   final String patientAlias;
+
+  /// Synthetic patient name written by the requester. The staff space leads
+  /// with this name and shows [patientAlias] as the extra reference. It is
+  /// always null in community views (`RepositoryState.viewFor`), so the
+  /// donor network and public board only ever see the token.
+  final String? patientName;
+
+  /// Longest accepted synthetic patient name. Shared by the dialog, the
+  /// repository and the server so all three agree on what is valid.
+  static const int maxPatientNameLength = 80;
+
+  /// Trims, collapses runs of whitespace and rejects over-long names.
+  ///
+  /// Returns null for blank input (no name recorded) and also null when the
+  /// value is longer than [maxPatientNameLength], so callers that need to
+  /// distinguish "absent" from "invalid" should check the length first.
+  static String? normalizePatientName(String? raw) {
+    if (raw == null) return null;
+    final clean = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (clean.isEmpty || clean.length > maxPatientNameLength) return null;
+    return clean;
+  }
+
+  /// Whether [raw] is an over-long patient name (after trimming).
+  static bool isPatientNameTooLong(String? raw) =>
+      raw != null && raw.trim().length > maxPatientNameLength;
+
+  /// What staff should read first: the patient name when one was recorded,
+  /// otherwise the tokenized reference.
+  String get staffPatientLabel {
+    final name = patientName?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    return patientAlias;
+  }
+
+  /// True when [staffPatientLabel] is a name and [patientAlias] should be
+  /// shown beside it as the reference.
+  bool get hasPatientName {
+    final name = patientName?.trim();
+    return name != null && name.isNotEmpty;
+  }
+
   final BloodType bloodType;
   final BloodComponent component;
   final int unitsNeeded;
@@ -788,6 +833,8 @@ class BloodRequest {
       unitsOutstanding > 0;
 
   BloodRequest copyWith({
+    String? patientName,
+    bool clearPatientName = false,
     RequestStatus? status,
     int? unitsFulfilled,
     RequestSource? source,
@@ -804,6 +851,7 @@ class BloodRequest {
       id: id,
       requesterId: requesterId,
       patientAlias: patientAlias,
+      patientName: clearPatientName ? null : patientName ?? this.patientName,
       bloodType: bloodType,
       component: component,
       unitsNeeded: unitsNeeded,
@@ -1196,6 +1244,26 @@ class DonorApplication {
   }
 }
 
+/// A proposed or published map pin. Only public wayfinding details belong
+/// here: [note] is visible after approval and coordinates are true OSM values.
+class FacilityRequest {
+  const FacilityRequest({
+    required this.id,
+    required this.name,
+    required this.note,
+    required this.kind,
+    required this.lat,
+    required this.lng,
+  });
+
+  final String id;
+  final String name;
+  final String note;
+  final String kind;
+  final double lat;
+  final double lng;
+}
+
 /// A blood drive / donation event.
 /// Where a chapter blood drive sits in the approval flow.
 ///
@@ -1530,4 +1598,301 @@ class BarangayStat {
   final String barangay;
   final int donationCount;
   final int donorCount;
+}
+
+/// Where a donation recorded in the chapter register took place.
+///
+/// The Red Cross donor list colours the site column by activity, so the
+/// register keeps the distinction explicit instead of guessing from text.
+enum DonationSiteKind { drive, walkIn }
+
+/// Cumulative-donation coding used by the chapter register (`1ST`, `1X`…).
+///
+/// [sequence] is the donor's donation number including this one: the first
+/// donation is `1ST`, the second is `1X` (one prior donation), up to `12X`,
+/// and anything beyond is `MULTIPLE`.
+String donationCountCode(int sequence) {
+  if (sequence <= 1) return '1ST';
+  final prior = sequence - 1;
+  return prior <= 12 ? '${prior}X' : 'MULTIPLE';
+}
+
+/// One row of the chapter donor register, aligned with the A–M columns of the
+/// Red Cross donor list but standardised for automated outputs.
+///
+/// Date, component, site, count and class describe the visit. Identity is
+/// aligned with the linked account by the repository. [account] is a read-time
+/// join, never a second persisted profile. Only staff receive this ledger.
+class DonationRegisterEntry {
+  const DonationRegisterEntry({
+    required this.id,
+    required this.donorId,
+    required this.donatedAt,
+    required this.donorName,
+    required this.age,
+    required this.sex,
+    required this.donorNumber,
+    required this.bloodType,
+    required this.component,
+    required this.site,
+    required this.siteKind,
+    required this.remarks,
+    required this.statusCode,
+    required this.donorClass,
+    required this.address,
+    required this.contact,
+    this.account,
+  });
+
+  /// Resolved by donorId from the authorized staff snapshot. Intentionally
+  /// absent from wire.dart (and null for an unlinked historical visit).
+  final AppUser? account;
+
+  final String id;
+  final String donorId;
+
+  /// Date the donation was recorded (column A).
+  final DateTime donatedAt;
+
+  /// `LAST, FIRST MIDDLE` in capitals (column B).
+  final String donorName;
+
+  /// Age on the donation date (column C).
+  final int? age;
+
+  /// Synthetic `F`/`M` demographic code (column D).
+  final String sex;
+
+  /// Chapter donor number, e.g. `PRC8002-26000001` (column E).
+  final String donorNumber;
+
+  final BloodType bloodType;
+  final BloodComponent component;
+
+  /// Drive or venue name, or `Chapter walk-in` (column H).
+  final String site;
+  final DonationSiteKind siteKind;
+
+  /// Register remark code, `NR` by default (column I).
+  final String remarks;
+
+  /// Donation count code at the time, e.g. `1ST`, `4X`, `MULTIPLE` (column J).
+  final String statusCode;
+
+  /// `NEW`, `REGULAR` or `NON-REGULAR` (column K).
+  final String donorClass;
+
+  /// Barangay-based address line (column L).
+  final String address;
+
+  /// Contact number on file, or `N/A` (column M).
+  final String contact;
+
+  DonationRegisterEntry copyWith({
+    String? id,
+    String? donorId,
+    DateTime? donatedAt,
+    String? donorName,
+    int? age,
+    String? sex,
+    String? donorNumber,
+    BloodType? bloodType,
+    BloodComponent? component,
+    String? site,
+    DonationSiteKind? siteKind,
+    String? remarks,
+    String? statusCode,
+    String? donorClass,
+    String? address,
+    String? contact,
+    AppUser? account,
+  }) {
+    return DonationRegisterEntry(
+      id: id ?? this.id,
+      donorId: donorId ?? this.donorId,
+      donatedAt: donatedAt ?? this.donatedAt,
+      donorName: donorName ?? this.donorName,
+      age: age ?? this.age,
+      sex: sex ?? this.sex,
+      donorNumber: donorNumber ?? this.donorNumber,
+      bloodType: bloodType ?? this.bloodType,
+      component: component ?? this.component,
+      site: site ?? this.site,
+      siteKind: siteKind ?? this.siteKind,
+      remarks: remarks ?? this.remarks,
+      statusCode: statusCode ?? this.statusCode,
+      donorClass: donorClass ?? this.donorClass,
+      address: address ?? this.address,
+      contact: contact ?? this.contact,
+      account: account ?? this.account,
+    );
+  }
+}
+
+/// Output formats the register can produce.
+enum PrintPaper {
+  a4('A4'),
+  letter('Letter'),
+  long('Long (8.5 × 13 in)'),
+  legal('Legal'),
+  tabloid('Tabloid'),
+  a3('A3'),
+  a5('A5');
+
+  const PrintPaper(this.label);
+  final String label;
+}
+
+enum ExportAction {
+  download('Downloaded'),
+  print('Print requested');
+
+  const ExportAction(this.label);
+  final String label;
+}
+
+/// Stable, recognisable file name shown both at download and in history.
+String tabangExportFileName(
+  String slug,
+  DateTime at, {
+  String extension = 'pdf',
+}) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  final safe = slug
+      .toLowerCase()
+      .replaceAll(RegExp('[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-|-$'), '');
+  final day = '${at.year}-${two(at.month)}-${two(at.day)}';
+  final time =
+      '${two(at.hour)}${two(at.minute)}${two(at.second)}-${at.millisecond.toString().padLeft(3, '0')}${at.microsecond.toString().padLeft(3, '0')}';
+  return 'tabang-${safe.isEmpty ? 'document' : safe}-$day-$time.$extension';
+}
+
+/// Only the printable table is saved, never the PDF, account or uploaded files.
+class ReportSnapshot {
+  ReportSnapshot(this.generatedAt, List<List<String>> rows)
+    : rows = List.unmodifiable(
+        rows.map((row) => List<String>.unmodifiable(row)),
+      );
+  final DateTime generatedAt;
+  final List<List<String>> rows;
+  Map<String, dynamic> toJson() => {
+    'generatedAt': generatedAt.toIso8601String(),
+    'rows': rows,
+  };
+  static ReportSnapshot? read(Object? data, ExportSource source) {
+    final width = switch (source) {
+      ExportSource.stock => BloodComponent.values.length + 2,
+      ExportSource.inventory => 6,
+      ExportSource.queue => 7,
+      _ => 0,
+    };
+    if (width == 0 || data is! Map || data['generatedAt'] is! String) {
+      return null;
+    }
+    final at = DateTime.tryParse(data['generatedAt'] as String);
+    final rows = data['rows'];
+    if (at == null || rows is! List || rows.length > 10000) return null;
+    final parsed = <List<String>>[];
+    for (final row in rows) {
+      if (row is! List ||
+          row.length != width ||
+          !row.every((v) => v is String && v.length <= 256)) {
+        return null;
+      }
+      parsed.add(row.cast<String>());
+    }
+    return ReportSnapshot(at, parsed);
+  }
+}
+
+enum ExportSource {
+  register('Donor register'),
+  profile('Member profile'),
+  unit('Blood unit'),
+  request('Blood request'),
+  slot('Booked slot'),
+  draft('Request draft'),
+  attachment('Request attachment'),
+  stock('Stock summary'),
+  inventory('Inventory ledger'),
+  queue('Request queue');
+
+  const ExportSource(this.label);
+  final String label;
+  bool get communityAllowed =>
+      this == profile ||
+      this == draft ||
+      this == attachment ||
+      this == request ||
+      this == slot;
+}
+
+enum RegisterExportFormat {
+  pdf('PDF', 'pdf', 'application/pdf'),
+  excel(
+    'Excel',
+    'xlsx',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ),
+  csv('CSV', 'csv', 'text/csv;charset=utf-8');
+
+  const RegisterExportFormat(this.label, this.extension, this.mimeType);
+
+  final String label;
+  final String extension;
+  final String mimeType;
+}
+
+/// A print or download of the donor register, tracked in the back-end.
+class RegisterExportRecord {
+  const RegisterExportRecord({
+    required this.id,
+    required this.exportedAt,
+    required this.exportedById,
+    required this.exportedByAlias,
+    required this.format,
+    required this.fileName,
+    required this.rowCount,
+    required this.scope,
+    this.source = ExportSource.register,
+    this.reportSnapshot,
+    this.action,
+    this.paper,
+    this.landscape,
+    this.rowIds = const <String>[],
+    this.columns = const <String>[],
+  });
+
+  final String id;
+  final DateTime exportedAt;
+  final String exportedById;
+  final String exportedByAlias;
+  final RegisterExportFormat format;
+  final String fileName;
+  final int rowCount;
+  final ExportSource source;
+  final ReportSnapshot? reportSnapshot;
+  final ExportAction? action;
+  final PrintPaper? paper;
+  final bool? landscape;
+
+  String get layoutLabel => paper != null && landscape != null
+      ? '${paper!.label} · ${landscape! ? 'Landscape' : 'Portrait'}'
+      : source == ExportSource.attachment
+      ? 'Original PDF'
+      : 'Layout not recorded';
+
+  /// Human-readable filter applied when the file was generated.
+  final String scope;
+
+  /// Register entry ids of the rows captured in this output, in export order.
+  /// Export history uses them to preview the exact rows that were printed or
+  /// downloaded. Older snapshots saved before previews existed have none.
+  final List<String> rowIds;
+
+  /// Names of the table columns the output was built with, in display order.
+  /// Export history rebuilds the PDF with the same columns. Empty means the
+  /// classic visit-details columns (older snapshots saved none).
+  final List<String> columns;
 }

@@ -1,39 +1,60 @@
 import 'package:flutter/material.dart';
 
 import '../../core/models.dart';
-import '../../theme.dart';
 import '../../widgets/layout.dart';
+import '../../widgets/digos_vector_map.dart';
+import 'facility_management_page.dart';
+import 'donor_register_page.dart';
 import 'drive_management_page.dart';
 import 'inventory_management.dart';
 import 'operations_map_page.dart';
 
-/// Unified staff operations workspace.
-///
-/// Map and Inventory used to sit side by side in the top-level staff sidebar,
-/// which made both look like separate reporting destinations and crowded the
-/// rail. They are two views of the same job, so they share one destination.
-/// A single segmented control sits above the content at every width: an inner
-/// left sidebar on desktop duplicated the top-level navigation and pushed the
-/// map into a narrower column for no benefit.
+/// Shared by the staff rail and the phone Operations menu.
+enum OperationSection {
+  map('City map', Icons.map_outlined, Icons.map),
+  inventory('Inventory', Icons.inventory_2_outlined, Icons.inventory_2),
+  drives('Blood drives', Icons.event_outlined, Icons.event),
+  register('Donor register', Icons.fact_check_outlined, Icons.fact_check),
+  facilities(
+    'Facilities',
+    Icons.add_location_alt_outlined,
+    Icons.add_location_alt,
+  );
+
+  const OperationSection(this.label, this.icon, this.activeIcon);
+  final String label;
+  final IconData icon, activeIcon;
+}
+
+/// Keeps map and list state when navigating between staff pages.
 class OperationsWorkspacePage extends StatefulWidget {
   const OperationsWorkspacePage({
     super.key,
     required this.user,
-    this.initialSection = 0,
+    this.initialSection = OperationSection.map,
+    this.onSectionChanged,
     this.onOpenUsers,
     this.onOpenMessages,
+    this.requestFocusToken = 0,
+    this.requestFocusId,
   });
 
   final AppUser user;
 
-  /// 0 = map, 1 = inventory. The Overview drill-through opens inventory here
-  /// rather than adding a second top-level destination.
-  final int initialSection;
-
+  final OperationSection initialSection;
+  final ValueChanged<OperationSection>? onSectionChanged;
   final VoidCallback? onOpenUsers;
 
   /// Opens Messages on a conversation with the given user id (staff donor list).
   final ValueChanged<String>? onOpenMessages;
+
+  /// Bumped by [AdminShell] when a page outside Operations (the Overview
+  /// request list) asks to land on the Inventory Requests tab.
+  final int requestFocusToken;
+
+  /// The request to scroll to and highlight after [requestFocusToken] changes.
+  /// Null opens the queue without singling out a card.
+  final String? requestFocusId;
 
   @override
   State<OperationsWorkspacePage> createState() =>
@@ -41,13 +62,8 @@ class OperationsWorkspacePage extends StatefulWidget {
 }
 
 class _OperationsWorkspacePageState extends State<OperationsWorkspacePage> {
-  late int _section = widget.initialSection.clamp(0, 2);
-
-  /// The Map / Inventory / Drives switch takes a full row above the content.
-  /// Staff who are staying in one section can fold it away and give the map or
-  /// queue that height back; a compact chevron remains so the switch is never
-  /// lost.
-  bool _sectionsVisible = true;
+  late OperationSection _section = widget.initialSection;
+  bool _fromMap = false;
 
   /// Bumped when the map asks to land on the Inventory Requests tab.
   int _requestsTabToken = 0;
@@ -55,156 +71,128 @@ class _OperationsWorkspacePageState extends State<OperationsWorkspacePage> {
   /// The request the Requests tab should scroll to, set by the map card.
   String? _focusRequestId;
 
+  // A repeat tap on the very same drive should recenter the camera too.
+  int _driveFocusToken = 0;
+  String? _focusDriveId;
+
+  int _facilityFocusToken = 0;
+  DigosFacilityPin? _facility;
+
   @override
-  void didUpdateWidget(OperationsWorkspacePage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.initialSection != oldWidget.initialSection) {
-      _section = widget.initialSection.clamp(0, 2);
+  void initState() {
+    super.initState();
+    // A freshly built workspace (Overview jumped here) starts already on the
+    // request that was asked for.
+    if (widget.requestFocusToken > 0) {
+      _focusRequestId = widget.requestFocusId;
+      _requestsTabToken = widget.requestFocusToken;
     }
   }
 
-  void _select(int section) {
-    if (_section == section) return;
-    setState(() => _section = section);
+  @override
+  void didUpdateWidget(OperationsWorkspacePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.requestFocusToken != oldWidget.requestFocusToken) {
+      // No onSectionChanged here: didUpdateWidget runs during build, and the
+      // shell has already recorded Inventory as the current section. Bumping
+      // our own counter guarantees Inventory notices even if the numbers
+      // happen to match an earlier map jump.
+      _focusRequestId = widget.requestFocusId;
+      _requestsTabToken++;
+      _section = OperationSection.inventory;
+      _fromMap = false;
+      return;
+    }
+    if (widget.initialSection != _section) {
+      _section = widget.initialSection;
+      _fromMap = false;
+    }
   }
 
-  /// The map's request card calls this: switch to Inventory, land on its
-  /// Requests tab and scroll to that specific request.
-  void _openRequests(String requestId) {
+  void _select(OperationSection section, {bool fromMap = false}) {
     setState(() {
-      _section = 1;
-      _focusRequestId = requestId;
-      _requestsTabToken++;
+      _section = section;
+      _fromMap = fromMap;
     });
+    widget.onSectionChanged?.call(section);
+  }
+
+  void _openFacilityMap(DigosFacilityPin pin) {
+    _facility = pin;
+    _facilityFocusToken++;
+    _select(OperationSection.map);
+  }
+
+  void _openDriveMap(BloodDrive drive) {
+    _focusDriveId = drive.id;
+    _driveFocusToken++;
+    _select(OperationSection.map);
+  }
+
+  void _openRequests(String requestId) {
+    _focusRequestId = requestId;
+    _requestsTabToken++;
+    _select(OperationSection.inventory);
   }
 
   @override
   Widget build(BuildContext context) {
-    final pad = context.pagePadding;
+    final drives = _section == OperationSection.drives;
     return Column(
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            pad.left,
-            _sectionsVisible ? pad.top : 2,
-            pad.right,
-            _sectionsVisible ? TabangSpace.md : 0,
+        if (_fromMap)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: EdgeInsets.only(left: context.pagePadding.left),
+              child: TextButton.icon(
+                key: ValueKey(
+                  drives ? 'backToMapFromDrives' : 'backToMapFromFacilities',
+                ),
+                onPressed: () => _select(OperationSection.map),
+                icon: const Icon(Icons.arrow_back_rounded, size: 17),
+                label: const Text('Back to map'),
+              ),
+            ),
           ),
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: _sectionsVisible
-                ? Row(
-                    children: [
-                      Expanded(
-                        child: _SectionBar(
-                          section: _section,
-                          onSelect: _select,
-                        ),
-                      ),
-                      const SizedBox(width: TabangSpace.sm),
-                      IconButton(
-                        key: const ValueKey('hideOperationSections'),
-                        onPressed: () =>
-                            setState(() => _sectionsVisible = false),
-                        tooltip: 'Hide section tabs',
-                        icon: const Icon(Icons.keyboard_arrow_up, size: 18),
-                        style: IconButton.styleFrom(
-                          foregroundColor: context.textMuted,
-                          side: BorderSide(color: context.border),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(
-                              TabangRadius.sm,
-                            ),
-                          ),
-                          padding: const EdgeInsets.all(8),
-                          minimumSize: const Size(38, 38),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ],
-                  )
-                : Align(
-                    alignment: Alignment.centerRight,
-                    child: Tooltip(
-                      message: 'Show section tabs',
-                      child: InkWell(
-                        key: const ValueKey('showOperationSections'),
-                        onTap: () => setState(() => _sectionsVisible = true),
-                        borderRadius: BorderRadius.circular(TabangRadius.xs),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.keyboard_arrow_down,
-                            size: 18,
-                            color: context.textMuted,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-          ),
-        ),
         Expanded(
           child: IndexedStack(
-            index: _section,
+            index: _section.index,
             children: [
               OperationsMapPage(
                 user: widget.user,
                 embedded: true,
                 onOpenRequests: _openRequests,
+                onOpenInventory: () => _select(OperationSection.inventory),
+                onManageDrives: () =>
+                    _select(OperationSection.drives, fromMap: true),
+                onManageFacilities: () =>
+                    _select(OperationSection.facilities, fromMap: true),
+                focusFacility: _facility,
+                focusFacilityToken: _facilityFocusToken,
+                focusDriveId: _focusDriveId,
+                focusDriveToken: _driveFocusToken,
                 onOpenUsers: widget.onOpenUsers,
                 onOpenMessages: widget.onOpenMessages,
               ),
               InventoryManagementPage(
                 currentUser: widget.user,
-                embedded: true,
                 openRequestsToken: _requestsTabToken,
                 focusRequestId: _focusRequestId,
               ),
-              DriveManagementPage(currentUser: widget.user, embedded: true),
+              DriveManagementPage(
+                currentUser: widget.user,
+                onOpenMap: _openDriveMap,
+              ),
+              DonorRegisterPage(user: widget.user),
+              FacilityManagementPage(
+                user: widget.user,
+                onOpenMap: _openFacilityMap,
+              ),
             ],
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Map / Inventory switch shared by phones and desktop windows.
-class _SectionBar extends StatelessWidget {
-  const _SectionBar({required this.section, required this.onSelect});
-
-  final int section;
-  final ValueChanged<int> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: SegmentedButton<int>(
-        segments: const [
-          ButtonSegment(
-            value: 0,
-            icon: Icon(Icons.map_outlined, size: 15),
-            label: Text('Map', softWrap: false),
-          ),
-          ButtonSegment(
-            value: 1,
-            icon: Icon(Icons.inventory_2_outlined, size: 15),
-            label: Text('Inventory', softWrap: false),
-          ),
-          ButtonSegment(
-            value: 2,
-            icon: Icon(Icons.event_outlined, size: 15),
-            label: Text('Drives', softWrap: false),
-          ),
-        ],
-        selected: {section},
-        showSelectedIcon: false,
-        onSelectionChanged: (selection) => onSelect(selection.first),
-      ),
     );
   }
 }

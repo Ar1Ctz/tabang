@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../core/models.dart';
+import '../../widgets/print_report.dart';
 import '../../core/repository.dart';
 import '../../theme.dart';
 import '../../widgets/layout.dart';
@@ -18,7 +19,12 @@ import '../../widgets/user_record_dialog.dart';
 /// by [TabangRepository.summary] and friends, so the numbers always agree with
 /// the tables on the other admin pages.
 class AdminOverviewPage extends StatefulWidget {
-  const AdminOverviewPage({super.key, this.user, this.onOpenInventory});
+  const AdminOverviewPage({
+    super.key,
+    this.user,
+    this.onOpenInventory,
+    this.onOpenRequest,
+  });
 
   /// The signed-in staff/admin, used to show that account's capabilities.
   final AppUser? user;
@@ -26,6 +32,11 @@ class AdminOverviewPage extends StatefulWidget {
   /// Jumps to the Inventory & requests page; wired by [AdminShell] so the
   /// exception cards are a drill-through, not a dead end.
   final VoidCallback? onOpenInventory;
+
+  /// Opens Operations -> Inventory on its Requests tab, optionally focused on
+  /// one request. Wired by [AdminShell] so a request row lands on that request
+  /// instead of the Blood units tab.
+  final ValueChanged<String?>? onOpenRequest;
 
   @override
   State<AdminOverviewPage> createState() => _AdminOverviewPageState();
@@ -70,7 +81,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           Text(
             'Roles & permissions',
             style: TextStyle(
-              fontSize: 13.5,
+              fontSize: 14,
               fontWeight: FontWeight.w700,
               color: context.textColor,
             ),
@@ -79,20 +90,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           Text(
             'You are signed in as ${current.label}. Expand any role to see '
             'what it can do.',
-            style: TextStyle(fontSize: 12, color: context.textMuted),
-          ),
-          const SizedBox(height: TabangSpace.md),
-          Text(
-            'Community Users and Recipients / Patient Representatives '
-            'request blood and message the network. Voluntary Donors appear '
-            'in the directory and answer open requests. Clinical Personnel '
-            'run the chapter, and System Administrators add account and '
-            'staff management on top.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.45,
-              color: context.textMuted,
-            ),
+            style: TextStyle(fontSize: 13, color: context.textMuted),
           ),
           const SizedBox(height: TabangSpace.md),
           LayoutBuilder(
@@ -149,14 +147,53 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const PageHeader(
-            title: 'Statistics',
-            subtitle: 'Supply, donor engagement and barangay coverage for Digos City.',
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final inline = width >= 800 * scale;
+              final inventory = widget.onOpenInventory == null
+                  ? null
+                  : ElevatedButton.icon(
+                      onPressed: widget.onOpenInventory,
+                      icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                      label: const Text(
+                        'Inventory & requests',
+                        textAlign: TextAlign.center,
+                      ),
+                    );
+              final heading = PageHeader(
+                title: 'Statistics',
+                subtitle: 'Supply, donor engagement and barangay coverage for Digos City.',
+                inlineActions: true,
+                actions: [
+                  if (inline && inventory != null) inventory,
+                  if (width < 430 * scale)
+                    IconButton.outlined(
+                      tooltip: 'Print report',
+                      onPressed: () => showPrintReport(context),
+                      icon: const Icon(Icons.print_outlined, size: 18),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      onPressed: () => showPrintReport(context),
+                      icon: const Icon(Icons.print_outlined, size: 18),
+                      label: const Text('Print report'),
+                    ),
+                ],
+              );
+              if (inline || inventory == null) return heading;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  heading,
+                  const SizedBox(height: TabangSpace.md),
+                  inventory,
+                ],
+              );
+            },
           ),
           const SizedBox(height: TabangSpace.lg),
-
-          _buildPermissionsCard(context),
-          const SizedBox(height: TabangSpace.xl),
 
           _buildScoreHero(context, score, summary),
           const SizedBox(height: TabangSpace.xl),
@@ -243,6 +280,8 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           ),
           const SizedBox(height: TabangSpace.md),
           _buildActivityCard(context),
+          const SizedBox(height: 24),
+          _buildPermissionsCard(context),
           const SizedBox(height: TabangSpace.lg),
         ],
       ),
@@ -350,7 +389,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                         Text(
                           'READINESS SCORE',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.3,
                             color: Colors.white.withValues(alpha: 0.72),
@@ -387,12 +426,12 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                     // weights instead of hiding them in prose; an admin can
                     // also set the targets the score is measured against.
                     Wrap(
-                      spacing: TabangSpace.sm,
-                      runSpacing: TabangSpace.xs,
+                      spacing: TabangSpace.md,
+                      runSpacing: TabangSpace.sm,
                       children: [
                         OutlinedButton.icon(
                           onPressed: () => _showScoreDetails(context, score),
-                          icon: const Icon(Icons.info_outline, size: 15),
+                          icon: const Icon(Icons.info_outline, size: 16),
                           label: const Text('Details'),
                           style: _heroButtonStyle,
                         ),
@@ -400,7 +439,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                           OutlinedButton.icon(
                             onPressed: () =>
                                 _showTargetsDialog(context, score.targets),
-                            icon: const Icon(Icons.tune, size: 15),
+                            icon: const Icon(Icons.tune, size: 16),
                             label: const Text('Set targets'),
                             style: _heroButtonStyle,
                           ),
@@ -427,7 +466,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                                 Text(
                                   '${summary.unitsAvailable} units ready',
                                   style: const TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 14,
                                     fontWeight: FontWeight.w700,
                                     color: Colors.white,
                                   ),
@@ -437,7 +476,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                                   '${summary.activeDonors} eligible donors · '
                                   '${summary.openRequests} open requests',
                                   style: TextStyle(
-                                    fontSize: 12.5,
+                                    fontSize: 13.5,
                                     height: 1.4,
                                     color: Colors.white.withValues(alpha: 0.78),
                                   ),
@@ -518,7 +557,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
       horizontal: TabangSpace.md,
       vertical: 6,
     ),
-    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+    textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
   );
 
   /// Admins set the denominators; they do not type in a score.
@@ -568,7 +607,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                     'with the current chapter plan rather than a national '
                     'standard.',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       height: 1.55,
                       color: dialogContext.textMuted,
                     ),
@@ -615,7 +654,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                     'community reach 20%, request pressure 15% and shelf-life '
                     'health 15%. Every change is written to the activity log.',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       height: 1.5,
                       color: dialogContext.textMuted,
                     ),
@@ -704,10 +743,10 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                   'The score is the weighted average of the five bars, shown '
                   'out of 100%. Each bar compares the chapter today with a '
                   'planning target set by this chapter’s admin — not a national '
-                  'or DOH standard. A full bar means the target is met; the '
+                  'or DOH standard. A full bar means the target is met. The '
                   'value beside each bar shows the actual count against it.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.55,
                     color: dialogContext.textMuted,
                   ),
@@ -720,7 +759,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                         child: Text(
                           item.label,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 14,
                             fontWeight: FontWeight.w700,
                             color: dialogContext.textColor,
                           ),
@@ -737,7 +776,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                   Text(
                     item.valueLabel,
                     style: const TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w700,
                       fontFamily: 'monospace',
                       color: TabangColors.crimson,
@@ -747,7 +786,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                   Text(
                     item.targetSummary,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       height: 1.45,
                       color: dialogContext.textColor,
                     ),
@@ -756,7 +795,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                   Text(
                     item.method,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       height: 1.45,
                       color: dialogContext.textMuted,
                     ),
@@ -768,9 +807,9 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 Text(
                   'The score recalculates live whenever units, requests, '
                   'registered users, donors or expiry dates change. '
-                  '${widget.user?.role == UserRole.admin ? 'Use Set targets to change the denominators; the score itself is never entered by hand.' : 'An admin can change the planning targets from this card.'}',
+                  '${widget.user?.role == UserRole.admin ? 'Use Set targets to adjust your goals. TABANG calculates the score for you.' : 'An admin can change the planning targets from this card.'}',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     height: 1.5,
                     color: dialogContext.textMuted,
                   ),
@@ -825,7 +864,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 Text(
                   'of 100% max',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: Colors.white.withValues(alpha: 0.72),
                   ),
@@ -847,12 +886,13 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           Row(
             children: [
               Expanded(
+                flex: 3,
                 child: Text(
                   item.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: Colors.white.withValues(alpha: 0.88),
                   ),
@@ -860,16 +900,22 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
               ),
               const SizedBox(width: TabangSpace.sm),
               // The count against the target replaces the bare percentage:
-              // "10 of 32 units" is what staff can act on.
-              Tooltip(
-                message: item.targetSummary,
-                child: Text(
-                  item.valueLabel,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    fontFamily: 'monospace',
-                    color: Colors.white.withValues(alpha: 0.82),
+              // "10 of 32 units" is what staff can act on. Flexible lets the
+              // value wrap under the label on narrow phones rather than
+              // pushing the row past its edge.
+              Flexible(
+                flex: 2,
+                child: Tooltip(
+                  message: item.targetSummary,
+                  child: Text(
+                    item.valueLabel,
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      fontFamily: 'monospace',
+                      color: Colors.white.withValues(alpha: 0.82),
+                    ),
                   ),
                 ),
               ),
@@ -925,7 +971,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13,
                   color: Colors.white.withValues(alpha: 0.72),
                 ),
               ),
@@ -947,22 +993,25 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = constraints.maxWidth < 560
-            ? 2
-            : constraints.maxWidth < 900
+        // Leave room for whole words beside the icon as the type grows.
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final available = constraints.maxWidth / textScale;
+        final columns = available < 310
+            ? 1
+            : available < 900
             ? 2
             : 4;
         final width =
             (constraints.maxWidth - TabangSpace.md * (columns - 1)) / columns;
         final cards = [
           _KpiCard(
-            label: 'Units available',
+            label: 'Usable units',
             value: '${summary.unitsAvailable}',
             icon: Icons.inventory_2_outlined,
             tone: Tone.brand,
             footnote:
                 '${summary.unitsAvailable} of ${score.targets.unitTarget} '
-                'target units',
+                'target · ${_repo.units.length} unit records',
             progress: score.valueFor('Supply coverage'),
           ),
           _KpiCard(
@@ -1024,7 +1073,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 child: Text(
                   'Recent transfusions & account changes',
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: context.textColor,
                   ),
@@ -1040,13 +1089,13 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           Text(
             'Every recorded donation and self-service profile change is kept '
             'here with the account and the time it happened.',
-            style: TextStyle(fontSize: 12.5, color: context.textMuted),
+            style: TextStyle(fontSize: 13.5, color: context.textMuted),
           ),
           const SizedBox(height: TabangSpace.md),
           if (events.isEmpty)
             Text(
               'No activity recorded yet.',
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             )
           else
             for (final event in events) _activityRow(context, event),
@@ -1080,7 +1129,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 Text(
                   event.summary,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     height: 1.35,
                     color: context.textColor,
@@ -1089,7 +1138,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 const SizedBox(height: 1),
                 Text(
                   _activitySubtitle(event),
-                  style: TextStyle(fontSize: 11.5, color: context.textMuted),
+                  style: TextStyle(fontSize: 12.5, color: context.textMuted),
                 ),
               ],
             ),
@@ -1101,7 +1150,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
               visualDensity: VisualDensity.compact,
               icon: Icon(
                 Icons.badge_outlined,
-                size: 16,
+                size: 17,
                 color: context.textMuted,
               ),
               onPressed: () => showUserRecordDialog(
@@ -1217,7 +1266,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                             child: Text(
                               'Nothing recorded in this view.',
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13.5,
                                 color: dialogContext.textMuted,
                               ),
                             ),
@@ -1257,21 +1306,30 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          // Wrap: on a narrow screen at large text sizes the legend drops
+          // under the title instead of overflowing beside it.
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: TabangSpace.sm,
+            runSpacing: 6,
             children: [
-              Expanded(
-                child: Text(
-                  'Donations vs. requests by blood type',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: context.textColor,
-                  ),
+              Text(
+                'Donations vs. requests by blood type',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: context.textColor,
                 ),
               ),
-              _legendDot(context, TabangColors.crimson, 'Donated'),
-              const SizedBox(width: TabangSpace.md),
-              _legendDot(context, TabangColors.info, 'Requested'),
+              Wrap(
+                spacing: TabangSpace.md,
+                runSpacing: 4,
+                children: [
+                  _legendDot(context, TabangColors.crimson, 'Donated'),
+                  _legendDot(context, TabangColors.info, 'Requested'),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 3),
@@ -1281,7 +1339,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 : '$covered of ${withDemand.length} blood types meet recorded '
                       'demand. The pill is the balance: donations minus '
                       'requests.',
-            style: TextStyle(fontSize: 12.5, color: context.textMuted),
+            style: TextStyle(fontSize: 13.5, color: context.textMuted),
           ),
           const SizedBox(height: TabangSpace.lg),
           ...stats.map((stat) {
@@ -1316,7 +1374,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                       '${stat.donated} / ${stat.requested}',
                       textAlign: TextAlign.right,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                         fontFamily: 'monospace',
                         color: context.textMuted,
@@ -1359,7 +1417,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 4),
-        Text(label, style: TextStyle(fontSize: 12, color: context.textMuted)),
+        Text(label, style: TextStyle(fontSize: 13, color: context.textMuted)),
       ],
     );
   }
@@ -1377,7 +1435,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           Text(
             'Top donating barangays',
             style: TextStyle(
-              fontSize: 13,
+              fontSize: 14,
               fontWeight: FontWeight.w700,
               color: context.textColor,
             ),
@@ -1385,13 +1443,13 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           const SizedBox(height: 3),
           Text(
             '${stats.length} barangays with recorded donors · by donation count',
-            style: TextStyle(fontSize: 12.5, color: context.textMuted),
+            style: TextStyle(fontSize: 13.5, color: context.textMuted),
           ),
           const SizedBox(height: TabangSpace.lg),
           if (top.isEmpty)
             Text(
               'No donation records yet.',
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             )
           else
             ...top.asMap().entries.map((entry) {
@@ -1406,7 +1464,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                       child: Text(
                         '$rank',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13,
                           fontWeight: FontWeight.w800,
                           fontFamily: 'monospace',
                           color: rank <= 3
@@ -1420,7 +1478,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                       child: Text(
                         stat.barangay,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13,
                           color: context.textColor,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -1443,7 +1501,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                         '${stat.donationCount}',
                         textAlign: TextAlign.right,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w700,
                           color: context.textMuted,
                         ),
@@ -1471,7 +1529,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
             children: [
               const Icon(
                 Icons.warning_amber_rounded,
-                size: 15,
+                size: 16,
                 color: TabangColors.warning,
               ),
               const SizedBox(width: 6),
@@ -1481,7 +1539,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: context.textColor,
                   ),
@@ -1495,7 +1553,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           if (units.isEmpty)
             Text(
               'No units are close to expiry.',
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             )
           else
             ...units.take(6).map((unit) {
@@ -1509,7 +1567,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                       child: Text(
                         unit.barcode,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13,
                           fontFamily: 'monospace',
                           color: context.textColor,
                         ),
@@ -1519,7 +1577,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                     Text(
                       unit.timeLeft(now),
                       style: const TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w700,
                         color: TabangColors.danger,
                       ),
@@ -1547,7 +1605,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 child: Text(
                   'Open blood requests',
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: context.textColor,
                   ),
@@ -1555,16 +1613,19 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 ),
               ),
               StatusPill('${requests.length}', tone: Tone.info, dense: true),
-              if (widget.onOpenInventory != null)
+              if (widget.onOpenRequest != null ||
+                  widget.onOpenInventory != null)
                 IconButton(
-                  tooltip: 'Open inventory queue',
+                  tooltip: 'Open request queue',
                   visualDensity: VisualDensity.compact,
                   icon: Icon(
                     Icons.open_in_new,
-                    size: 16,
+                    size: 17,
                     color: context.textMuted,
                   ),
-                  onPressed: widget.onOpenInventory,
+                  onPressed: widget.onOpenRequest != null
+                      ? () => widget.onOpenRequest!(null)
+                      : widget.onOpenInventory,
                 ),
             ],
           ),
@@ -1572,7 +1633,7 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
           if (requests.isEmpty)
             Text(
               'No open requests.',
-              style: TextStyle(fontSize: 12.5, color: context.textMuted),
+              style: TextStyle(fontSize: 13.5, color: context.textMuted),
             )
           else
             for (final request in requests.take(4))
@@ -1581,8 +1642,13 @@ class _AdminOverviewPageState extends State<AdminOverviewPage> {
                 child: RequestListCard(
                   request: request,
                   requester: _repo.userById(request.requesterId),
-                  onTap: widget.onOpenInventory,
-                  onTapHint: widget.onOpenInventory == null
+                  showPatientName: true,
+                  onTap: widget.onOpenRequest != null
+                      ? () => widget.onOpenRequest!(request.id)
+                      : widget.onOpenInventory,
+                  onTapHint: widget.onOpenRequest != null
+                      ? 'Open this request in Inventory'
+                      : widget.onOpenInventory == null
                       ? null
                       : 'Open the request queue',
                 ),
@@ -1835,11 +1901,10 @@ class _KpiCard extends StatelessWidget {
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: context.textMuted,
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
@@ -1856,11 +1921,11 @@ class _KpiCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 3),
+          // Never cut a KPI's explanation short: cards in a row share the
+          // tallest height, so the footnote can take the lines it needs.
           Text(
             footnote,
-            style: TextStyle(fontSize: 12, color: context.textMuted),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: context.textMuted),
           ),
           const SizedBox(height: TabangSpace.sm),
           ClipRRect(
@@ -1949,7 +2014,7 @@ class _PermissionRoleCardState extends State<_PermissionRoleCard> {
                     child: Text(
                       role.label,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w800,
                         color: context.textColor,
                       ),
@@ -1988,7 +2053,7 @@ class _PermissionRoleCardState extends State<_PermissionRoleCard> {
                         children: [
                           const Icon(
                             Icons.check,
-                            size: 13,
+                            size: 14,
                             color: TabangColors.success,
                           ),
                           const SizedBox(width: 4),
@@ -1996,7 +2061,7 @@ class _PermissionRoleCardState extends State<_PermissionRoleCard> {
                             child: Text(
                               line,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 height: 1.4,
                                 color: context.textMuted,
                               ),

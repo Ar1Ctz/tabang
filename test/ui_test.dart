@@ -11,7 +11,8 @@ import 'package:tabang/screens/admin/chat_moderation_page.dart';
 import 'package:tabang/screens/admin/drive_management_page.dart';
 import 'package:tabang/screens/admin/inventory_management.dart';
 import 'package:tabang/screens/admin/operations_map_page.dart';
-import 'package:tabang/screens/admin/operations_workspace_page.dart';
+import 'package:tabang/screens/admin/admin_shell.dart';
+import 'package:tabang/widgets/onboarding.dart';
 import 'package:tabang/screens/admin/user_management_page.dart';
 import 'package:tabang/screens/donor/blood_bank_page.dart';
 import 'package:tabang/screens/donor/chat_page.dart';
@@ -29,6 +30,8 @@ import 'package:tabang/widgets/donor_list_card.dart';
 import 'package:tabang/widgets/illustrations.dart';
 import 'package:tabang/widgets/photo.dart';
 import 'package:tabang/widgets/request_document_list.dart';
+import 'package:tabang/widgets/request_list_card.dart';
+import 'package:tabang/widgets/tabang_checklist.dart';
 import 'package:tabang/widgets/tabang_dropdown.dart';
 
 /// Flutter decodes JPEG, PNG and WebP. A download named `.jpg` whose bytes are
@@ -185,6 +188,75 @@ void main() {
       closeTo(halfHeight, 1),
     );
   });
+
+  testWidgets(
+    'tapping the selected community map zone again clears it on Donors and '
+    'Requests, and the clear button is easy to hit',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final tiles = DigosVectorMap.tilesEnabled;
+      DigosVectorMap.tilesEnabled = false;
+      addTearDown(() => DigosVectorMap.tilesEnabled = tiles);
+
+      final donor = repo.userById('USR-001')!;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: TabangTheme.light,
+          home: Scaffold(body: FindDonorPage(user: donor)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mapCentre = tester.getCenter(find.byType(DigosVectorMap));
+      final clear = find.byKey(const ValueKey('clearDonorBarangayFilter'));
+
+      // First tap on a zone selects it; the header names the reset as Clear
+      // rather than a bare close box that reads as "exit".
+      await tester.tapAt(mapCentre);
+      await tester.pumpAndSettle();
+      expect(clear, findsOneWidget);
+      expect(find.textContaining('Available donors in '), findsOneWidget);
+      expect(
+        find.descendant(of: clear, matching: find.text('Clear')),
+        findsOneWidget,
+      );
+      expect(tester.getSize(clear).height, greaterThanOrEqualTo(36));
+
+      // Tapping the same zone again returns to the full donor list.
+      await tester.tapAt(mapCentre);
+      await tester.pumpAndSettle();
+      expect(clear, findsNothing);
+      expect(find.text('Available donors'), findsOneWidget);
+
+      // The Requests tab shares the same zone filter, toggle and clear button.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SegmentedButton<int>),
+          matching: find.text('Requests'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(mapCentre);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Requests in '), findsWidgets);
+      expect(clear, findsOneWidget);
+      await tester.tapAt(mapCentre);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Requests in '), findsNothing);
+      expect(clear, findsNothing);
+
+      // The visible button itself still clears an active zone filter.
+      await tester.tapAt(mapCentre);
+      await tester.pumpAndSettle();
+      expect(clear, findsOneWidget);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(clear, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('find donor desktop layout keeps its overlays and controls', (
     tester,
@@ -688,7 +760,10 @@ void main() {
     await tester.tap(find.text('Requests'));
     await tester.pumpAndSettle();
     expect(find.byType(RequestDocumentList), findsNothing);
-    await tester.tap(find.textContaining('Patient ').first);
+    final firstCard = find.byType(RequestListCard).first;
+    await tester.ensureVisible(firstCard);
+    await tester.pumpAndSettle();
+    await tester.tap(firstCard);
     await tester.pumpAndSettle();
     expect(find.byType(RequestDocumentList), findsWidgets);
     await tester.tap(find.text('Close'));
@@ -698,6 +773,9 @@ void main() {
     // The removed-units ledger keeps a removal visible and offers a restore.
     final removed = repo.units.first;
     expect(repo.removeBloodUnit(removed.barcode, actorId: staff.id), isTrue);
+    // The card tap above scrolled the page down; bring the tab strip back.
+    await tester.ensureVisible(find.textContaining('Removed units'));
+    await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Removed units'));
     await tester.pumpAndSettle();
     expect(find.text('Restore to stock'), findsWidgets);
@@ -748,51 +826,57 @@ void main() {
     addTearDown(tester.view.reset);
 
     final staff = repo.userById('USR-010')!;
+    repo.currentUser = staff;
+    repo.completeOnboarding(staff.id);
+    repo.markTabTourSeen(staff.id, 'welcome');
+    skipTabTips(staff);
     await tester.pumpWidget(
       MaterialApp(
         theme: TabangTheme.light,
-        home: Scaffold(body: OperationsWorkspacePage(user: staff)),
+        home: AdminShell(
+          user: staff,
+          themeMode: ThemeMode.light,
+          onThemeModeChanged: (_) {},
+        ),
       ),
     );
     await tester.pumpAndSettle();
+    Future<void> navigate(String label) async {
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('desktopNavigationRail')),
+          matching: find.text(label),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
 
-    // One Operations destination with a top segmented control at every width;
-    // there is no desktop-only inner sidebar.
-    expect(find.byKey(const ValueKey('operationsSidebar')), findsNothing);
-    expect(find.text('Open requests'), findsOneWidget);
+    await navigate('Facilities');
+    expect(find.text('Request pin'), findsOneWidget);
+    expect(find.text('Back to map'), findsNothing);
+    await navigate('Blood drives');
+    expect(find.text('Add drive'), findsOneWidget);
+    await navigate('City map');
     expect(find.byType(DigosVectorMap), findsOneWidget);
-
-    // The section switch folds away for more map/queue height. The collapsed
-    // state is just a small chevron: it must not leave a "Show sections" label
-    // or any part of the switch behind, and it must bring the tabs back.
-    await tester.tap(find.byKey(const ValueKey('hideOperationSections')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('hideOperationSections')), findsNothing);
-    expect(find.text('Show sections'), findsNothing);
-    expect(find.byTooltip('Show section tabs'), findsOneWidget);
-    expect(find.text('Inventory'), findsNothing);
-    expect(find.byKey(const ValueKey('showOperationSections')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('showOperationSections')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('hideOperationSections')), findsOneWidget);
-    expect(find.text('Inventory'), findsOneWidget);
-
-    await tester.tap(find.text('Inventory'));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('operationsSections')), findsNothing);
+    await navigate('Inventory');
     expect(find.text('Add unit'), findsOneWidget);
-
-    await tester.tap(find.text('Map'));
-    await tester.pumpAndSettle();
+    await navigate('City map');
     expect(find.text('Open requests'), findsOneWidget);
 
     // Opening a request from the map lands on the Requests tab, not the units
     // list, with that request's card focused.
-    final openInRequests = find.text('Open in Requests').first;
+    // Map cards use a compact trailing arrow button so the action row never
+    // wraps on the narrow side panel; the chatty label lives in its tooltip.
+    final openInRequests = find.byTooltip('Open in Requests').first;
     await tester.ensureVisible(openInRequests);
     await tester.pumpAndSettle();
     await tester.tap(openInRequests);
     await tester.pumpAndSettle();
-    expect(find.textContaining('Cards show the essentials'), findsOneWidget);
+    expect(
+      find.textContaining('Cards show the patient name and number'),
+      findsOneWidget,
+    );
     // The jump target is outlined, then the outline clears so it cannot stay
     // stuck on the first request the map opened.
     bool hasHighlightedCard() => tester
@@ -985,18 +1069,45 @@ void main() {
       find.textContaining('Chapter staff have limited this account'),
       findsOneWidget,
     );
-    final locked = tester.widget<FilterChip>(
-      find.widgetWithText(FilterChip, BloodComponent.wholeBlood.label),
+    Finder choice(BloodComponent type) => find.byKey(ValueKey(type));
+    expect(
+      tester
+          .widget<OutlinedButton>(choice(BloodComponent.wholeBlood))
+          .onPressed,
+      isNull,
     );
     expect(
-      locked.onSelected,
-      isNull,
-      reason: 'a restricted type cannot be ticked',
+      tester.widget<OutlinedButton>(choice(BloodComponent.packedRbc)).onPressed,
+      isNotNull,
     );
-    final open = tester.widget<FilterChip>(
-      find.widgetWithText(FilterChip, BloodComponent.packedRbc.label),
-    );
-    expect(open.onSelected, isNotNull);
+    for (final width in [490.0, 360.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 1400);
+      await tester.pumpAndSettle();
+      final rects = BloodComponent.values
+          .map((c) => tester.getRect(choice(c)))
+          .toList();
+      for (final rect in rects) {
+        expect(rect.width, closeTo(rects.first.width, .1));
+        expect(rect.height, greaterThanOrEqualTo(48));
+        expect(rect.right, lessThan(width));
+      }
+      if (width == 490) {
+        expect(rects[0].top, rects[1].top);
+        expect(rects[0].left, rects[2].left);
+        expect(rects[1].right, rects[3].right);
+        expect(rects[0].bottom, rects[1].bottom);
+      } else {
+        expect(rects[1].top, greaterThan(rects[0].bottom));
+        expect(rects[0].left, rects[1].left);
+      }
+      expect(tester.takeException(), isNull);
+    }
+    final plasma = choice(BloodComponent.values.last);
+    await tester.ensureVisible(plasma);
+    await tester.pumpAndSettle();
+    await tester.tap(plasma);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('of 2 eligible'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1089,6 +1200,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // Your requests is the default tab; Patient 205 belongs to another user,
+    // so open the Other requests board first.
+    await tester.tap(find.text('Other requests'));
+    await tester.pumpAndSettle();
 
     // Urgency and state now share one guide beside the filter row instead of
     // two tips stacked above it.
@@ -1164,6 +1279,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Other requests'));
+    await tester.pumpAndSettle();
 
     // A pending submission from another account stays out of the community
     // board until staff verify it.
@@ -1171,7 +1288,7 @@ void main() {
 
     // The clinical note is private medical context, not a public caption.
     const privateNote =
-        'Trauma case in the emergency room; universal donor needed.';
+        'Trauma case in the emergency room. Universal donor needed.';
     expect(find.text(privateNote), findsNothing);
 
     // REQ-007 belongs to USR-029. A donor may read the community need, but the
@@ -1212,7 +1329,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Trauma case in the emergency room; universal donor needed.'),
+      find.text('Trauma case in the emergency room. Universal donor needed.'),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -1232,6 +1349,8 @@ void main() {
         home: Scaffold(body: RequestsPage(user: donor)),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Other requests'));
     await tester.pumpAndSettle();
 
     final card = find.ancestor(
@@ -1432,6 +1551,12 @@ void main() {
     addTearDown(tester.view.reset);
 
     final donor = repo.userById('USR-001')!;
+    final others = repo.communityRequests
+        .where((r) => r.requesterId != donor.id)
+        .toList();
+    final openCount = others
+        .where((r) => r.status == RequestStatus.open)
+        .length;
     await tester.pumpWidget(
       MaterialApp(
         theme: TabangTheme.light,
@@ -1439,13 +1564,75 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Other requests'));
+    await tester.pumpAndSettle();
 
-    expect(find.text('Any state'), findsOneWidget);
-    // Lifecycle filter is a dropdown now; open it and pick a value.
-    await tester.tap(find.text('Any state'));
+    final stateField = find.byType(TabangChecklist<RequestStatus>);
+    Finder inStateField(String text) =>
+        find.descendant(of: stateField, matching: find.text(text));
+    // The board is the one SliverList inside the page's CustomScrollView; its
+    // delegate's child count is the number of request cards listed.
+    int listedCards() {
+      final slivers = tester.widgetList<SliverList>(
+        find.descendant(
+          of: find.byType(RequestsPage),
+          matching: find.byType(SliverList),
+        ),
+      );
+      final board = slivers.firstWhere((list) {
+        final delegate = list.delegate;
+        return delegate is SliverChildBuilderDelegate &&
+            (delegate.estimatedChildCount ?? 0) > 0;
+      });
+      return (board.delegate as SliverChildBuilderDelegate)
+          .estimatedChildCount!;
+    }
+
+    expect(inStateField('Any state'), findsOneWidget);
+    expect(listedCards(), others.length);
+    final compatible = others
+        .where(
+          (r) => Compatibility.canDonateComponentTo(
+            donor.bloodType!,
+            r.bloodType,
+            r.component,
+          ),
+        )
+        .length;
+    final toggle = find.text('Show compatible');
+    await tester.tap(toggle);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(RequestStatus.pendingReview.label).last);
+    expect(listedCards(), compatible);
+    expect(inStateField('$compatible'), findsOneWidget);
+    expect(find.text('Not compatible'), findsNothing);
+    await tester.tap(toggle);
     await tester.pumpAndSettle();
+    expect(listedCards(), others.length);
+
+    // The state filter is a checklist now: open it and tick a state. Ticking
+    // applies straight away and the sheet stays open until Done.
+    await tester.tap(inStateField('Any state'));
+    await tester.pumpAndSettle();
+    expect(find.text('Show by state'), findsOneWidget);
+    expect(find.byKey(const ValueKey('checklistDone')), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ListView),
+        matching: find.text(RequestStatus.open.label),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Show by state'), findsOneWidget);
+    expect(listedCards(), openCount);
+    await tester.tap(find.byKey(const ValueKey('checklistDone')));
+    await tester.pumpAndSettle();
+
+    // Closed sheet: the field names the ticked state and the narrowed count.
+    expect(find.text('Show by state'), findsNothing);
+    expect(inStateField('Any state'), findsNothing);
+    expect(inStateField(RequestStatus.open.label), findsOneWidget);
+    expect(inStateField('$openCount'), findsOneWidget);
+    expect(listedCards(), openCount);
     expect(tester.takeException(), isNull);
   });
 
@@ -1457,6 +1644,17 @@ void main() {
     addTearDown(tester.view.reset);
 
     final donor = repo.userById('USR-001')!;
+    final others = repo.communityRequests
+        .where((r) => r.requesterId != donor.id)
+        .toList();
+    int countWhere({RequestUrgency? urgency, RequestStatus? status}) => others
+        .where(
+          (r) =>
+              (urgency == null || r.urgency == urgency) &&
+              (status == null || r.status == status),
+        )
+        .length;
+
     await tester.pumpWidget(
       MaterialApp(
         theme: TabangTheme.light,
@@ -1464,28 +1662,178 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The donor board counts below belong to Other requests; Your requests is
+    // the default tab now.
+    await tester.tap(find.text('Other requests'));
+    await tester.pumpAndSettle();
 
+    final urgencyField = find.byType(TabangChecklist<RequestUrgency>);
+    final stateField = find.byType(TabangChecklist<RequestStatus>);
+    Finder inField(Finder field, String text) =>
+        find.descendant(of: field, matching: find.text(text));
     Finder inSheet(String text) =>
         find.descendant(of: find.byType(ListView), matching: find.text(text));
+    // The checklist row (InkWell) that carries [label] in the open sheet.
+    Finder sheetRow(String label) =>
+        find.ancestor(of: inSheet(label), matching: find.byType(InkWell)).first;
+    Finder countInRow(String label, int count) =>
+        find.descendant(of: sheetRow(label), matching: find.text('$count'));
+    bool ticked(String label) => find
+        .descendant(
+          of: sheetRow(label),
+          matching: find.byIcon(Icons.check_rounded),
+        )
+        .evaluate()
+        .isNotEmpty;
+    // The board is the one SliverList inside the page's CustomScrollView; its
+    // delegate's child count is the number of request cards listed.
+    int listedCards() {
+      final slivers = tester.widgetList<SliverList>(
+        find.descendant(
+          of: find.byType(RequestsPage),
+          matching: find.byType(SliverList),
+        ),
+      );
+      final board = slivers.firstWhere((list) {
+        final delegate = list.delegate;
+        return delegate is SliverChildBuilderDelegate &&
+            (delegate.estimatedChildCount ?? 0) > 0;
+      });
+      return (board.delegate as SliverChildBuilderDelegate)
+          .estimatedChildCount!;
+    }
 
-    // The donor serve board holds six verified community requests, with no
-    // urgency filter yet: All 6, Critical 2, Urgent 3, Routine 1.
-    await tester.tap(find.text('All urgencies'));
-    await tester.pumpAndSettle();
-    expect(inSheet('6'), findsOneWidget);
-    expect(inSheet('2'), findsOneWidget);
-    expect(inSheet('3'), findsOneWidget);
-    expect(inSheet('1'), findsOneWidget);
+    // Nothing ticked means no filter: every other-requests card is listed and
+    // both fields carry the same total.
+    expect(others, isNotEmpty);
+    expect(listedCards(), others.length);
+    expect(inField(urgencyField, 'All urgencies'), findsOneWidget);
+    expect(inField(urgencyField, '${others.length}'), findsOneWidget);
+    expect(inField(stateField, 'Any state'), findsOneWidget);
+    expect(inField(stateField, '${others.length}'), findsOneWidget);
 
-    await tester.tap(inSheet('Critical'));
+    // Urgency checklist: each row estimates how many requests carry it.
+    await tester.tap(inField(urgencyField, 'All urgencies'));
+    await tester.pumpAndSettle();
+    expect(find.text('Show by urgency'), findsOneWidget);
+    expect(
+      find.textContaining('Clear all selections to see every result'),
+      findsOneWidget,
+    );
+    for (final urgency in RequestUrgency.values) {
+      expect(
+        countInRow(urgency.label, countWhere(urgency: urgency)),
+        findsOneWidget,
+        reason: '${urgency.label} count',
+      );
+      expect(ticked(urgency.label), isFalse, reason: urgency.label);
+    }
+
+    // Tick Critical: the board narrows straight away, the sheet stays open
+    // for more ticks and every row keeps its own slice count (the checklist
+    // ignores its own ticks while estimating).
+    await tester.tap(inSheet(RequestUrgency.critical.label));
+    await tester.pumpAndSettle();
+    expect(ticked(RequestUrgency.critical.label), isTrue);
+    expect(listedCards(), countWhere(urgency: RequestUrgency.critical));
+    expect(find.text('Show by urgency'), findsOneWidget);
+    for (final urgency in RequestUrgency.values) {
+      expect(
+        countInRow(urgency.label, countWhere(urgency: urgency)),
+        findsOneWidget,
+        reason: '${urgency.label} facet after ticking Critical',
+      );
+    }
+
+    // Tick Urgent as well: a second box in the same visit.
+    await tester.tap(inSheet(RequestUrgency.urgent.label));
+    await tester.pumpAndSettle();
+    expect(ticked(RequestUrgency.urgent.label), isTrue);
+    const tickedUrgencies = {RequestUrgency.critical, RequestUrgency.urgent};
+    final bothCount = others
+        .where((r) => tickedUrgencies.contains(r.urgency))
+        .length;
+    expect(listedCards(), bothCount);
+    await tester.tap(find.byKey(const ValueKey('checklistDone')));
     await tester.pumpAndSettle();
 
-    // The state dropdown ignores its own value and counts inside Critical:
-    // All 2, Open 2, and zero for every closed or unverified state.
-    await tester.tap(find.text('Any state'));
+    // Closed: several ticks collapse to "first +N", with a tooltip naming them
+    // all and the result count beside the summary.
+    expect(find.text('Show by urgency'), findsNothing);
+    final tickedInOrder = [
+      for (final u in RequestUrgency.values)
+        if (tickedUrgencies.contains(u)) u,
+    ];
+    final summary = '${tickedInOrder.first.label} +1';
+    expect(inField(urgencyField, summary), findsOneWidget);
+    expect(inField(urgencyField, '$bothCount'), findsOneWidget);
+    expect(
+      find.byTooltip(tickedInOrder.map((u) => u.label).join(', ')),
+      findsOneWidget,
+    );
+
+    // State checklist opened over the ticked urgencies: each state counts only
+    // within them.
+    await tester.tap(inField(stateField, 'Any state'));
     await tester.pumpAndSettle();
-    expect(inSheet('2'), findsNWidgets(2));
-    expect(inSheet('0'), findsNWidgets(5));
+    expect(find.text('Show by state'), findsOneWidget);
+    for (final status in RequestStatus.values) {
+      expect(
+        countInRow(
+          status.label,
+          others
+              .where(
+                (r) =>
+                    r.status == status && tickedUrgencies.contains(r.urgency),
+              )
+              .length,
+        ),
+        findsOneWidget,
+        reason: '${status.label} facet within the ticked urgencies',
+      );
+    }
+
+    // Ticking a state inside the narrowed board narrows the list further.
+    final openInBoth = others
+        .where(
+          (r) =>
+              r.status == RequestStatus.open &&
+              tickedUrgencies.contains(r.urgency),
+        )
+        .length;
+    expect(openInBoth, greaterThan(0));
+    await tester.tap(inSheet(RequestStatus.open.label));
+    await tester.pumpAndSettle();
+    expect(ticked(RequestStatus.open.label), isTrue);
+    expect(listedCards(), openInBoth);
+
+    // "Show all" clears the state ticks only: the urgency ticks stay, so the
+    // board returns to Critical + Urgent.
+    await tester.tap(find.byKey(const ValueKey('checklistShowAll')));
+    await tester.pumpAndSettle();
+    expect(ticked(RequestStatus.open.label), isFalse);
+    expect(listedCards(), bothCount);
+    await tester.tap(find.byKey(const ValueKey('checklistDone')));
+    await tester.pumpAndSettle();
+    expect(inField(stateField, 'Any state'), findsOneWidget);
+    expect(inField(stateField, '$bothCount'), findsOneWidget);
+    expect(inField(urgencyField, summary), findsOneWidget);
+
+    // "Show all" on the urgency checklist restores the whole board.
+    await tester.tap(inField(urgencyField, summary));
+    await tester.pumpAndSettle();
+    expect(ticked(RequestUrgency.critical.label), isTrue);
+    expect(ticked(RequestUrgency.urgent.label), isTrue);
+    await tester.tap(find.byKey(const ValueKey('checklistShowAll')));
+    await tester.pumpAndSettle();
+    expect(ticked(RequestUrgency.critical.label), isFalse);
+    expect(ticked(RequestUrgency.urgent.label), isFalse);
+    expect(listedCards(), others.length);
+    await tester.tap(find.byKey(const ValueKey('checklistDone')));
+    await tester.pumpAndSettle();
+    expect(inField(urgencyField, 'All urgencies'), findsOneWidget);
+    expect(inField(urgencyField, '${others.length}'), findsOneWidget);
+    expect(inField(stateField, '${others.length}'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1503,52 +1851,99 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // Every Inventory tab leads with a search field and checklist filters.
+    Finder checklist<T>() => find.byType(TabangChecklist<T>);
+    expect(find.byKey(const ValueKey('inventoryUnitsSearch')), findsOneWidget);
     // Units tab: blood type + status.
+    expect(checklist<BloodType>(), findsOneWidget);
+    expect(checklist<UnitStatus>(), findsOneWidget);
     expect(find.text('Blood type'), findsOneWidget);
     expect(find.text('Status'), findsOneWidget);
 
     await tester.tap(find.text('Requests'));
     await tester.pumpAndSettle();
-    expect(find.text('Blood type'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('inventoryRequestsSearch')),
+      findsOneWidget,
+    );
+    expect(checklist<BloodType>(), findsOneWidget);
+    expect(checklist<RequestUrgency>(), findsOneWidget);
+    expect(checklist<RequestStatus>(), findsOneWidget);
     expect(find.text('Urgency'), findsOneWidget);
     expect(find.text('All urgencies'), findsOneWidget);
     expect(find.text('Status'), findsOneWidget);
+    expect(find.text('All statuses'), findsOneWidget);
 
-    // The urgency filter is a real dropdown; pick Critical and make sure the
-    // picker closes and applies without changing tab.
-    await tester.tap(find.text('All urgencies'));
+    // Ticking Critical in the urgency checklist narrows the list to critical
+    // requests, and the checklist sheet closes with Done without changing tab.
+    final totalRequests = repo.staffRequestQueue.length;
+    final criticalCount = repo.staffRequestQueue
+        .where((r) => r.urgency == RequestUrgency.critical)
+        .length;
+    expect(criticalCount, lessThan(totalRequests));
+    final urgencyField = checklist<RequestUrgency>();
+    await tester.tap(
+      find.descendant(of: urgencyField, matching: find.text('All urgencies')),
+    );
     await tester.pumpAndSettle();
-    await tester.tap(find.text(RequestUrgency.critical.label).last);
+    expect(find.text('Show by urgency'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ListView),
+        matching: find.text(RequestUrgency.critical.label),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('checklistDone')));
     await tester.pumpAndSettle();
     expect(find.text('All urgencies'), findsNothing);
+    expect(
+      find.descendant(of: urgencyField, matching: find.text('Critical')),
+      findsOneWidget,
+    );
+    expect(find.byType(RequestListCard), findsNWidgets(criticalCount));
+    // While anything is active a Clear filters action sits beside the search.
+    expect(find.byKey(const ValueKey('inventoryClearFilters')), findsOneWidget);
     expect(find.text('Requests'), findsWidgets);
 
     await tester.tap(find.text('Booked slots'));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('inventorySlotsSearch')), findsOneWidget);
     expect(find.text('Slot state'), findsOneWidget);
+    expect(find.text('All slots'), findsOneWidget);
 
     await tester.tap(find.text('Removed units'));
     await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('inventoryRemovedSearch')),
+      findsOneWidget,
+    );
     expect(find.text('Ledger state'), findsOneWidget);
+    expect(find.text('All records'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('every filter dropdown carries a result estimate', (
-    tester,
-  ) async {
+  testWidgets('every filter carries a result estimate', (tester) async {
     tester.view.physicalSize = const Size(1280, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    // The dropdown is generic, so match every instantiation and check the
-    // shared count callback rather than one concrete type.
+    // The dropdown and checklist are generic, so match every instantiation
+    // and check the shared count callback rather than one concrete type.
     void expectCounts() {
       final dropdowns = tester
           .widgetList(find.byWidgetPredicate((w) => w is TabangDropdown))
           .toList();
-      expect(dropdowns, isNotEmpty);
+      final checklists = tester
+          .widgetList(find.byWidgetPredicate((w) => w is TabangChecklist))
+          .toList();
+      expect(dropdowns.length + checklists.length, greaterThan(0));
       for (final dropdown in dropdowns) {
         expect((dropdown as dynamic).countFor, isNotNull);
+      }
+      for (final checklist in checklists) {
+        expect((checklist as dynamic).countFor, isNotNull);
+        expect((checklist as dynamic).resultCount, isNotNull);
       }
     }
 
@@ -1657,13 +2052,25 @@ void main() {
     await tester.tap(find.text('Booked slots'));
     await tester.pumpAndSettle();
 
+    // Slot state is a checklist: tick Fulfilled, close the sheet with Done.
     await tester.tap(find.text('All slots'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Fulfilled').last);
+    expect(find.text('Show by slot state'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ListView),
+        matching: find.text('Fulfilled'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('checklistDone')));
     await tester.pumpAndSettle();
 
     expect(find.text('Reopen (undo fulfilled)'), findsWidgets);
-    await tester.tap(find.text('Reopen (undo fulfilled)').first);
+    final reopen = find.text('Reopen (undo fulfilled)').first;
+    await tester.ensureVisible(reopen);
+    await tester.pumpAndSettle();
+    await tester.tap(reopen);
     await tester.pumpAndSettle();
 
     expect(
@@ -1730,7 +2137,9 @@ void main() {
       findsNothing,
     );
 
-    // Expanding one role must not expand the others or collapse the card.
+    // Permissions follow the day-to-day actions and reports.
+    await tester.ensureVisible(find.text('Voluntary Donor').first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Voluntary Donor').first);
     await tester.pumpAndSettle();
     expect(
@@ -1766,10 +2175,13 @@ void main() {
 
     bool showsAsset(String asset) => tester
         .widgetList<Image>(find.byType(Image))
+        .map(
+          (image) => image.image is ResizeImage
+              ? (image.image as ResizeImage).imageProvider
+              : image.image,
+        )
         .any(
-          (image) =>
-              image.image is AssetImage &&
-              (image.image as AssetImage).assetName == asset,
+          (provider) => provider is AssetImage && provider.assetName == asset,
         );
 
     final staff = repo.userById('USR-010')!;
@@ -1783,11 +2195,11 @@ void main() {
 
     await tester.tap(find.text('Change avatar'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('separate set'), findsOneWidget);
+    expect(find.text('Upload photo'), findsOneWidget);
     expect(showsAsset('assets/images/avatars/avatar_037.png'), isTrue);
     expect(showsAsset('assets/images/avatars/avatar_001.png'), isFalse);
 
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
     final donor = repo.userById('USR-001')!;
@@ -1954,6 +2366,181 @@ void main() {
       ),
       findsNothing,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tapping anywhere on a community map request card opens it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1300, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    var opened = 0;
+    String? openedId;
+    final donor = repo.userById('USR-001')!;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: TabangTheme.light,
+        home: Scaffold(
+          body: FindDonorPage(
+            user: donor,
+            onOpenRequests: (id) {
+              opened++;
+              openedId = id;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final panelTab = find
+        .descendant(
+          of: find.byType(SegmentedButton<int>),
+          matching: find.text('Requests'),
+        )
+        .first;
+    await tester.ensureVisible(panelTab);
+    await tester.pumpAndSettle();
+    await tester.tap(panelTab);
+    await tester.pumpAndSettle();
+
+    final cardFinder = find.byType(RequestListCard).first;
+    await tester.ensureVisible(cardFinder);
+    await tester.pumpAndSettle();
+    final card = tester.widget<RequestListCard>(cardFinder);
+    final surface = find.descendant(
+      of: cardFinder,
+      matching: find.byType(SurfaceCard),
+    );
+    expect(tester.widget<SurfaceCard>(surface).onTap, isNotNull);
+
+    // Tap the header area (avatar and name), not the trailing action button.
+    final rect = tester.getRect(cardFinder);
+    await tester.tapAt(rect.topLeft + const Offset(60, 36));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(openedId, card.request.id);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('request and donor cards match in width and height', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(620, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final donor = repo.userById('USR-001')!;
+    final request = repo.requests.firstWhere(
+      (r) => r.patientAlias == 'Patient 205',
+    );
+    ButtonStyle actionStyle() => TextButton.styleFrom(
+      minimumSize: const Size(0, 30),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    // Short facts so the test font, which is wider than Roboto, keeps the
+    // facts row on one line like a seeded donor card.
+    final shortRequest = BloodRequest(
+      id: 'REQ-PARITY',
+      requesterId: request.requesterId,
+      patientAlias: request.patientAlias,
+      bloodType: request.bloodType,
+      component: request.component,
+      unitsNeeded: request.unitsNeeded,
+      hospital: 'PRC',
+      barangay: 'Zone 2',
+      urgency: RequestUrgency.critical,
+      createdAt: request.createdAt,
+      status: RequestStatus.open,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: TabangTheme.light,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(TabangSpace.lg),
+              child: Column(
+                children: [
+                  DonorListCard(
+                    key: const ValueKey('parityDonor'),
+                    donor: donor,
+                    eligibility: EligibilityEngine.evaluate(donor),
+                    commitmentId: 'REQ-003',
+                    onTap: () {},
+                    onTapHint: 'Open record',
+                    actions: [
+                      TextButton.icon(
+                        onPressed: () {},
+                        style: actionStyle(),
+                        icon: const Icon(Icons.assignment_outlined, size: 17),
+                        label: const Text(
+                          'Requests',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () {},
+                        style: actionStyle(),
+                        icon: const Icon(Icons.forum_outlined, size: 17),
+                        label: const Text(
+                          'Message',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: TabangSpace.md),
+                  RequestListCard(
+                    key: const ValueKey('parityRequest'),
+                    request: shortRequest,
+                    requester: repo.userById(request.requesterId),
+                    onTap: () {},
+                    onTapHint: 'Open in Requests',
+                    actions: [
+                      TextButton.icon(
+                        onPressed: () {},
+                        style: actionStyle(),
+                        icon: const Icon(Icons.assignment_outlined, size: 17),
+                        label: const Text(
+                          'Open in Requests',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final donorRect = tester.getRect(find.byKey(const ValueKey('parityDonor')));
+    final requestRect = tester.getRect(
+      find.byKey(const ValueKey('parityRequest')),
+    );
+    expect(requestRect.width, donorRect.width);
+    // The two cards carry different facts, so their rows are equal only when
+    // each status pill stays on one line. The test font is much wider than
+    // Roboto, which makes the donor's "Coordinating · REQ-003" pill scale
+    // down (compact) while the request shows two full pills; allow the few
+    // pixels that difference costs under test glyphs.
+    expect(requestRect.height, closeTo(donorRect.height, 4));
+    for (final key in ['parityDonor', 'parityRequest']) {
+      final card = find.byKey(ValueKey(key));
+      final photo = find.descendant(
+        of: card,
+        matching: find.byType(TabangPhoto),
+      );
+      expect(tester.getSize(photo), const Size(42, 42));
+    }
     expect(tester.takeException(), isNull);
   });
 }

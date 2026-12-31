@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,7 +6,10 @@ import 'package:tabang/core/auth.dart';
 import 'package:tabang/core/eligibility.dart';
 import 'package:tabang/core/models.dart';
 import 'package:tabang/core/repository.dart';
+import 'package:tabang/core/wire.dart';
 import 'package:tabang/widgets/request_review_dialogs.dart';
+
+import '../server/actions.dart';
 
 /// Three required uploads with real bytes, as the request dialog supplies.
 List<RequestDocument> uploadedDocuments() => [
@@ -95,6 +99,170 @@ void main() {
         expect(avatars.length, repo.users.length);
       },
     );
+  });
+
+  group('Patient identity', () {
+    const name = 'Synthetic Violet Sample';
+    const reference = 'Patient 9107';
+    AppUser owner() =>
+        repo.users.firstWhere((u) => u.role == UserRole.recipient);
+    AppUser staff() => repo.users.firstWhere((u) => u.role == UserRole.staff);
+
+    // Exercise the actual command validator and wire decoder, in memory. No
+    // authentication, HTTP server, persistence or documents from disk.
+    BloodRequest? submit(Json overrides) =>
+        applyCommand(repo, owner(), 'addRequest', {
+          'requesterId': owner().id,
+          'patientAlias': reference,
+          'bloodType': BloodType.oPos.name,
+          'component': BloodComponent.platelets.name,
+          'unitsNeeded': 1,
+          'hospital': 'Test facility',
+          'barangay': DigosBarangays.all.first,
+          'urgency': RequestUrgency.routine.name,
+          'source': RequestSource.donorNetwork.name,
+          'documents': encodeValue([
+            for (final kind in RequestDocuments.required)
+              RequestDocument(
+                kind: kind,
+                fileName: 'fixture.pdf',
+                sizeBytes: 4,
+                bytes: Uint8List.fromList('%PDF'.codeUnits),
+              ),
+          ]),
+          'scheduledFor': repo.bloodBankSlots().first.toIso8601String(),
+          'postToDonorNetwork': true,
+          ...overrides,
+        }) as BloodRequest?;
+
+    Json rowFor(Json view, String id) => (view['requests'] as List)
+        .cast<Json>()
+        .singleWhere((row) => row['id'] == id);
+
+    test('server accepts absent, blank and bounded names; rejects invalid names before mutation', () {
+      for (final fields in [
+        <String, dynamic>{},
+        {'patientName': '  '},
+      ]) {
+        final request = submit(fields)!;
+        expect(request.patientName, isNull);
+        expect(request.staffPatientLabel, reference);
+      }
+      final legacy = rowFor(repo.viewFor(staff()), repo.requests.first.id)
+        ..remove('patientName');
+      expect(readBloodRequest(legacy).staffPatientLabel, reference);
+      final limit = 'A' * BloodRequest.maxPatientNameLength;
+      expect(submit({'patientName': limit})?.patientName, limit);
+      final before = repo.requests.length;
+      for (final invalid in [42, '${limit}B']) {
+        expect(
+          () => submit({'patientName': invalid}),
+          throwsA(isA<ApiError>()),
+        );
+      }
+      expect(repo.requests, hasLength(before));
+    });
+
+    test('owner editing a redacted record preserves the staff name unless a new one is supplied', () {
+      final created = submit({'patientName': ' Synthetic  Violet  Sample '})!;
+      expect(created.patientName, name);
+      final projected = readBloodRequest(
+        rowFor(repo.viewFor(owner()), created.id),
+      );
+      expect(projected.patientName, isNull);
+      final revised = submit({
+        'editId': projected.id,
+        'patientName': projected.patientName,
+        'unitsNeeded': 2,
+      })!;
+      expect(revised.unitsNeeded, 2);
+      expect(revised.patientName, name);
+      expect(
+        submit({'editId': created.id, 'patientName': '   '})?.patientName,
+        name,
+      );
+      expect(
+        submit({'editId': created.id, 'patientName': ' Corrected  Sample '})
+            ?.patientName,
+        'Corrected Sample',
+      );
+    });
+
+    test('staff see the name; owner and public projections contain only the token, including activity', () {
+      final request = submit({'patientName': name})!;
+      expect(repo.verifyRequest(request.id, actorId: staff().id), isTrue);
+      expect(
+        repo.revertRequestVerification(request.id, actorId: staff().id),
+        isTrue,
+      );
+      expect(repo.verifyRequest(request.id, actorId: staff().id), isTrue);
+      // Shared event text also drives the local demo: redacting the network
+      // snapshot alone is insufficient.
+      final summaries = repo
+          .activityFor(owner().id)
+          .map((e) => e.summary)
+          .join('\n');
+      expect(summaries, contains(request.id));
+      expect(summaries, isNot(contains(name)));
+      final staffRow = readBloodRequest(
+        rowFor(repo.viewFor(staff()), request.id),
+      );
+      expect(staffRow.staffPatientLabel, name);
+      expect(staffRow.patientAlias, reference);
+      for (final viewer in [owner(), repo.donors.first]) {
+        final view = repo.viewFor(viewer);
+        final publicRow = readBloodRequest(rowFor(view, request.id));
+        expect(publicRow.patientName, isNull);
+        expect(publicRow.patientAlias, reference);
+        expect(jsonEncode(view), isNot(contains(name)));
+      }
+    });
+
+    test('legacy activity cannot disclose an earlier patient name after a correction', () {
+      const old = 'Former Synthetic Sample';
+      final request = submit({'patientName': name})!;
+      final snapshot = repo.exportState();
+      final activity = snapshot['activity'] as List;
+      final template = activity.first as Json;
+      for (final (kind, summary) in [
+        (
+          ActivityKind.requestSubmitted,
+          'Submitted request ${request.id} for $old (platelets)',
+        ),
+        (
+          ActivityKind.requestSubmitted,
+          'Updated request ${request.id} for $old (platelets)',
+        ),
+        (
+          ActivityKind.requestVerified,
+          'Verified request ${request.id} for $old',
+        ),
+        (
+          ActivityKind.requestSubmitted,
+          'Reopened request ${request.id} for review after an undo ($old)',
+        ),
+      ]) {
+        activity.add({
+          ...template,
+          'id': 'legacy-${activity.length}',
+          'kind': kind.name,
+          'actorId': owner().id,
+          'subjectId': owner().id,
+          'summary': summary,
+        });
+      }
+      repo.loadState(snapshot);
+      final ownerView = repo.viewFor(owner());
+      expect(
+        (ownerView['activity'] as List).cast<Json>().where(
+          (e) => (e['id'] as String).startsWith('legacy-'),
+        ),
+        hasLength(4),
+      );
+      expect(jsonEncode(ownerView), isNot(contains(old)));
+      expect(jsonEncode(ownerView), isNot(contains(name)));
+      expect(rowFor(repo.viewFor(staff()), request.id)['patientName'], name);
+    });
   });
 
   group('Component-aware compatibility', () {
